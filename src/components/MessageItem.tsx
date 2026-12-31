@@ -1,0 +1,485 @@
+"use client";
+
+import { memo, useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Brain,
+  Check,
+  ChevronDown,
+  Copy,
+  Pencil,
+  RefreshCw,
+  Settings,
+  X,
+} from "lucide-react";
+import type { ChatMessage } from "@/types/chat";
+import { formatFileSize, formatLatency } from "@/lib/api-utils";
+import { parseMessageSegments } from "@/lib/file-blocks";
+import { AttachmentIcon } from "./AttachmentIcon";
+import { BrandMark } from "./BrandMark";
+import { FileCard } from "./FileCard";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+
+export const MessageItem = memo(function MessageItem({
+  message,
+  isStreaming,
+  onRegenerate,
+  onEditUserMessage,
+  onOpenSettings,
+}: {
+  message: ChatMessage;
+  isStreaming: boolean;
+  onRegenerate?: () => void;
+  onEditUserMessage?: (messageId: string, newContent: string) => void;
+  onOpenSettings: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(message.content);
+  const [reasoningOpen, setReasoningOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{
+    src: string;
+    name: string;
+  } | null>(null);
+  const editRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxImage(null);
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [lightboxImage]);
+
+  useEffect(() => {
+    if (isEditing && editRef.current) {
+      editRef.current.focus();
+      editRef.current.style.height = "auto";
+      editRef.current.style.height = `${Math.min(editRef.current.scrollHeight, 260)}px`;
+    }
+  }, [isEditing]);
+
+  // Auto-open reasoning panel while reasoning is actively streaming without content yet
+  useEffect(() => {
+    if (isStreaming && message.reasoning && !message.content) {
+      setReasoningOpen(true);
+    }
+  }, [isStreaming, message.reasoning, message.content]);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content || message.error || "");
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  if (message.role === "user") {
+    const attachments = message.attachments || [];
+
+    if (isEditing) {
+      return (
+        <div className="flex justify-end">
+          <div className="w-full max-w-[90%] rounded-3xl border border-[var(--accent)] bg-[var(--surface-elevated)] p-3.5 sm:max-w-[78%]">
+            <textarea
+              ref={editRef}
+              value={editDraft}
+              onChange={(e) => {
+                setEditDraft(e.target.value);
+                e.target.style.height = "auto";
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 260)}px`;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  const trimmed = editDraft.trim();
+                  if (trimmed && onEditUserMessage) {
+                    onEditUserMessage(message.id, trimmed);
+                    setIsEditing(false);
+                  }
+                } else if (e.key === "Escape") {
+                  setEditDraft(message.content);
+                  setIsEditing(false);
+                }
+              }}
+              rows={2}
+              aria-label="Chỉnh sửa tin nhắn"
+              className="chat-scroll w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink-primary)] focus:outline-none"
+            />
+            <div className="mt-2.5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditDraft(message.content);
+                  setIsEditing(false);
+                }}
+                className="cursor-pointer rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)]"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={!editDraft.trim()}
+                onClick={() => {
+                  const trimmed = editDraft.trim();
+                  if (trimmed && onEditUserMessage) {
+                    onEditUserMessage(message.id, trimmed);
+                    setIsEditing(false);
+                  }
+                }}
+                className="cursor-pointer rounded-xl bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Gửi lại
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="group flex flex-col items-end">
+        {attachments.length > 0 && (
+          <div className="mb-2 flex max-w-[88%] flex-wrap justify-end gap-2 sm:max-w-[78%]">
+            {attachments.map((att) => {
+              if (att.kind === "image" && att.dataUrl) {
+                return (
+                  <button
+                    key={att.id}
+                    type="button"
+                    onClick={() =>
+                      setLightboxImage({ src: att.dataUrl!, name: att.name })
+                    }
+                    aria-label={`Xem phóng to ảnh ${att.name}`}
+                    className="cursor-zoom-in overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] transition-opacity hover:opacity-95"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="min-h-14 min-w-14 max-h-52 max-w-[260px] object-cover"
+                    />
+                  </button>
+                );
+              }
+              if (att.kind === "audio" && att.dataUrl) {
+                return (
+                  <div
+                    key={att.id}
+                    className="flex flex-col gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                  >
+                    <div className="flex items-center gap-2">
+                      <AttachmentIcon
+                        name={att.name}
+                        kind={att.kind}
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+                      />
+                      <span className="max-w-[180px] truncate font-medium">
+                        {att.name}
+                      </span>
+                      <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                        {formatFileSize(att.size)}
+                      </span>
+                    </div>
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={att.dataUrl}
+                      className="h-8 w-[240px] max-w-full"
+                    />
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={att.id}
+                  className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                >
+                  <AttachmentIcon
+                    name={att.name}
+                    kind={att.kind}
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+                  />
+                  <span className="max-w-[180px] truncate font-medium">
+                    {att.name}
+                  </span>
+                  {att.summary && (
+                    <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                      {att.summary}
+                    </span>
+                  )}
+                  <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                    {formatFileSize(att.size)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {lightboxImage && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Xem ảnh ${lightboxImage.name}`}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+            onClick={() => setLightboxImage(null)}
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              aria-label="Đóng xem ảnh"
+              className="fixed right-4 top-4 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <div
+              className="flex max-h-[90vh] max-w-[92vw] flex-col items-center gap-2"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={lightboxImage.src}
+                alt={lightboxImage.name}
+                className="min-h-16 min-w-16 max-h-[82vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+              />
+              <span className="text-xs text-white/80">
+                {lightboxImage.name}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {message.content && (
+          <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-[var(--surface-user-bubble)] px-4.5 py-3 text-[15px] leading-[1.6] text-[var(--ink-primary)] sm:max-w-[78%]">
+            {message.content}
+          </div>
+        )}
+
+        <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label="Sao chép tin nhắn"
+            title="Sao chép"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+          {onEditUserMessage && message.content && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditDraft(message.content);
+                setIsEditing(true);
+              }}
+              aria-label="Chỉnh sửa tin nhắn"
+              title="Chỉnh sửa"
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Assistant turn
+  const latencyLabel = formatLatency(message.latencyMs);
+  const showSkeleton =
+    isStreaming && !message.content && !message.reasoning && !message.error;
+  const wasAbortedEmpty =
+    !isStreaming && !message.content && !message.reasoning && !message.error;
+
+  return (
+    <div className="group flex items-start gap-3 sm:gap-3.5">
+      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--accent)]">
+        <BrandMark className="h-3.5 w-3.5" active={isStreaming} />
+      </div>
+
+      <div className="min-w-0 flex-1 pt-0.5">
+        {/* Collapsible reasoning panel */}
+        {message.reasoning && (
+          <div className="mb-3 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70">
+            <button
+              type="button"
+              onClick={() => setReasoningOpen((v) => !v)}
+              aria-expanded={reasoningOpen}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)]/60"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Brain
+                  className={`h-3.5 w-3.5 ${
+                    isStreaming && !message.content
+                      ? "animate-pulse text-[var(--accent)]"
+                      : "text-[var(--ink-muted)]"
+                  }`}
+                />
+                <span>
+                  {isStreaming && !message.content
+                    ? "Đang suy nghĩ…"
+                    : "Quá trình suy nghĩ"}
+                </span>
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
+                  reasoningOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+            {reasoningOpen && (
+              <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--ink-muted)]">
+                {message.reasoning}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Loading shimmer skeleton before first token */}
+        {showSkeleton && (
+          <div className="space-y-2.5 py-1.5" aria-label="Đang tạo phản hồi">
+            <div className="skeleton-line h-3.5 w-[72%] rounded-full" />
+            <div className="skeleton-line h-3.5 w-[90%] rounded-full" />
+            <div className="skeleton-line h-3.5 w-[48%] rounded-full" />
+          </div>
+        )}
+
+        {/* Markdown response content + generated downloadable file cards */}
+        {message.content &&
+          parseMessageSegments(message.content, isStreaming).map(
+            (segment, idx) =>
+              segment.type === "file" ? (
+                <FileCard
+                  key={`${message.id}-${segment.id}`}
+                  name={segment.name}
+                  title={segment.title}
+                  content={segment.content}
+                  complete={segment.complete}
+                />
+              ) : (
+                <MarkdownRenderer
+                  key={`${message.id}-md-${idx}`}
+                  content={segment.content}
+                />
+              ),
+          )}
+
+        {/* Aborted before first token */}
+        {wasAbortedEmpty && (
+          <div className="flex flex-wrap items-center gap-2 py-0.5 text-xs text-[var(--ink-muted)]">
+            <span className="italic">Đã dừng phản hồi.</span>
+            {onRegenerate && (
+              <button
+                type="button"
+                onClick={onRegenerate}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Tạo lại</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Error recovery banner */}
+        {message.error && (
+          <div className="mt-2 rounded-2xl border border-rose-300/70 bg-rose-50/85 p-3.5 dark:border-rose-500/30 dark:bg-rose-500/10">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-rose-900 dark:text-rose-200">
+                  Không thể nhận phản hồi
+                </p>
+                <p className="mt-0.5 break-words text-xs leading-relaxed text-rose-800 dark:text-rose-300">
+                  {message.error}
+                </p>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {onRegenerate && (
+                    <button
+                      type="button"
+                      onClick={onRegenerate}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Thử lại</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 transition-colors hover:bg-rose-50 dark:border-rose-500/30 dark:bg-transparent dark:text-rose-200 dark:hover:bg-rose-500/15"
+                  >
+                    <Settings className="h-3 w-3" />
+                    <span>Cài đặt API</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Action bar below completed assistant turn */}
+        {!isStreaming && (message.content || message.error) && (
+          <div className="mt-2 flex flex-wrap items-center gap-1 text-[var(--ink-muted)]">
+            {message.content && (
+              <button
+                type="button"
+                onClick={handleCopy}
+                aria-label="Sao chép phản hồi"
+                title="Sao chép Markdown"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      Đã sao chép
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Sao chép</span>
+                  </>
+                )}
+              </button>
+            )}
+            {onRegenerate && (
+              <button
+                type="button"
+                onClick={onRegenerate}
+                aria-label="Tạo lại phản hồi"
+                title="Tạo lại"
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Tạo lại</span>
+              </button>
+            )}
+            {(message.model || latencyLabel) && (
+              <span className="ml-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)]">
+                {message.model && (
+                  <span className="max-w-[180px] truncate font-mono">
+                    {message.model}
+                  </span>
+                )}
+                {message.model && latencyLabel && <span>·</span>}
+                {latencyLabel && (
+                  <span className="tabular-nums">{latencyLabel}</span>
+                )}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
