@@ -1,0 +1,657 @@
+import fs from "node:fs";
+import path from "node:path";
+import { Pool } from "pg";
+import { attachDatabasePool } from "@vercel/functions";
+import type { DatabaseSync } from "node:sqlite";
+import type { ApiConfig, AuthUser, ChatMessage, Conversation } from "@/types/chat";
+
+export interface UserRow {
+  id: string;
+  email: string;
+  name: string;
+  password_hash: string;
+  created_at: number;
+}
+
+const globalForDb = globalThis as unknown as {
+  __aiChatPgPool?: Pool;
+  __aiChatPgUrl?: string;
+  __aiChatPgSchemaReady?: Promise<void> | null;
+  __aiChatSqliteDb?: DatabaseSync;
+  __aiChatSqliteDbPath?: string;
+};
+
+function getPostgresUrl(): string {
+  return (
+    process.env.POSTGRES_URL ||
+    process.env.DATABASE_URL_POOLED ||
+    process.env.DATABASE_URL ||
+    ""
+  ).trim();
+}
+
+export function isPostgresConfigured(): boolean {
+  return Boolean(getPostgresUrl());
+}
+
+function normalizePgConfig(rawUrl: string): {
+  connectionString: string;
+  ssl: undefined | { rejectUnauthorized: boolean };
+} {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isLocalHost =
+      host === "localhost" || host === "127.0.0.1" || host === "::1";
+    parsed.searchParams.delete("sslmode");
+    return {
+      connectionString: parsed.toString(),
+      ssl: isLocalHost ? undefined : { rejectUnauthorized: false },
+    };
+  } catch {
+    return {
+      connectionString: rawUrl,
+      ssl: { rejectUnauthorized: false },
+    };
+  }
+}
+
+function getPgPool(): Pool {
+  const rawUrl = getPostgresUrl();
+  if (!rawUrl) {
+    throw new Error("Thiếu POSTGRES_URL / DATABASE_URL.");
+  }
+
+  if (globalForDb.__aiChatPgPool && globalForDb.__aiChatPgUrl === rawUrl) {
+    return globalForDb.__aiChatPgPool;
+  }
+
+  const { connectionString, ssl } = normalizePgConfig(rawUrl);
+  const pool = new Pool({
+    connectionString,
+    ssl,
+    max: 5,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
+  });
+
+  attachDatabasePool(pool);
+
+  globalForDb.__aiChatPgPool = pool;
+  globalForDb.__aiChatPgUrl = rawUrl;
+  globalForDb.__aiChatPgSchemaReady = null;
+  return pool;
+}
+
+async function ensurePgSchema(pool: Pool): Promise<void> {
+  if (!globalForDb.__aiChatPgSchemaReady) {
+    globalForDb.__aiChatPgSchemaReady = (async () => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          created_at BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+          token_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at BIGINT NOT NULL,
+          created_at BIGINT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+        CREATE TABLE IF NOT EXISTS conversations (
+          id TEXT NOT NULL,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          title TEXT NOT NULL,
+          pinned BOOLEAN NOT NULL DEFAULT FALSE,
+          model TEXT,
+          messages_json TEXT NOT NULL,
+          created_at BIGINT NOT NULL,
+          updated_at BIGINT NOT NULL,
+          PRIMARY KEY (id, user_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_conversations_user_updated
+          ON conversations(user_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS user_settings (
+          user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          api_config_json TEXT NOT NULL,
+          updated_at BIGINT NOT NULL
+        );
+      `);
+    })().catch((err) => {
+      globalForDb.__aiChatPgSchemaReady = null;
+      throw err;
+    });
+  }
+  await globalForDb.__aiChatPgSchemaReady;
+}
+
+async function getReadyPgPool(): Promise<Pool> {
+  const pool = getPgPool();
+  await ensurePgSchema(pool);
+  return pool;
+}
+
+function getSqliteDbPath(): string {
+  const configured = process.env.AI_CHAT_DB_PATH?.trim();
+  if (configured) return configured;
+  return path.join(process.cwd(), "data", "ai-chat.db");
+}
+
+function initSqliteSchema(db: DatabaseSync): void {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      model TEXT,
+      messages_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (id, user_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_conversations_user_updated
+      ON conversations(user_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_settings (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      api_config_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
+}
+
+async function getSqliteDb(): Promise<DatabaseSync> {
+  const dbPath = getSqliteDbPath();
+  if (
+    globalForDb.__aiChatSqliteDb &&
+    globalForDb.__aiChatSqliteDbPath === dbPath
+  ) {
+    return globalForDb.__aiChatSqliteDb;
+  }
+
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const sqliteModule = await import("node:sqlite");
+  const db = new sqliteModule.DatabaseSync(dbPath);
+  initSqliteSchema(db);
+
+  globalForDb.__aiChatSqliteDb = db;
+  globalForDb.__aiChatSqliteDbPath = dbPath;
+  return db;
+}
+
+function mapUserRow(row: Record<string, unknown>): AuthUser {
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    name: String(row.name),
+    createdAt: Number(row.created_at),
+  };
+}
+
+function mapConversationRow(row: Record<string, unknown>): Conversation {
+  let messages: ChatMessage[] = [];
+  try {
+    const parsed = JSON.parse(String(row.messages_json));
+    if (Array.isArray(parsed)) {
+      messages = parsed as ChatMessage[];
+    }
+  } catch {
+    messages = [];
+  }
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    pinned: row.pinned === true || Number(row.pinned) === 1,
+    model: row.model ? String(row.model) : undefined,
+    messages,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export async function findUserByEmail(email: string): Promise<UserRow | null> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    const { rows } = await pool.query(
+      "SELECT id, email, name, password_hash, created_at FROM users WHERE email = $1",
+      [email],
+    );
+    const row = rows[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: String(row.id),
+      email: String(row.email),
+      name: String(row.name),
+      password_hash: String(row.password_hash),
+      created_at: Number(row.created_at),
+    };
+  }
+
+  const db = await getSqliteDb();
+  const row = db
+    .prepare(
+      "SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?",
+    )
+    .get(email);
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    name: String(row.name),
+    password_hash: String(row.password_hash),
+    created_at: Number(row.created_at),
+  };
+}
+
+export async function createUser(input: {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+}): Promise<AuthUser> {
+  const now = Date.now();
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query(
+      "INSERT INTO users (id, email, name, password_hash, created_at) VALUES ($1, $2, $3, $4, $5)",
+      [input.id, input.email, input.name, input.passwordHash, now],
+    );
+    return {
+      id: input.id,
+      email: input.email,
+      name: input.name,
+      createdAt: now,
+    };
+  }
+
+  const db = await getSqliteDb();
+  db.prepare(
+    "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+  ).run(input.id, input.email, input.name, input.passwordHash, now);
+
+  return {
+    id: input.id,
+    email: input.email,
+    name: input.name,
+    createdAt: now,
+  };
+}
+
+export async function pruneExpiredSessions(): Promise<void> {
+  const now = Date.now();
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query("DELETE FROM sessions WHERE expires_at <= $1", [now]);
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now);
+}
+
+export async function createSession(input: {
+  tokenHash: string;
+  userId: string;
+  expiresAt: number;
+}): Promise<void> {
+  const now = Date.now();
+  await pruneExpiredSessions();
+
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query(
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4)",
+      [input.tokenHash, input.userId, input.expiresAt, now],
+    );
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare(
+    "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+  ).run(input.tokenHash, input.userId, input.expiresAt, now);
+}
+
+export async function getUserBySessionTokenHash(
+  tokenHash: string,
+): Promise<AuthUser | null> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    const { rows } = await pool.query(
+      `SELECT u.id, u.email, u.name, u.created_at, s.expires_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = $1`,
+      [tokenHash],
+    );
+    const row = rows[0] as Record<string, unknown> | undefined;
+    if (!row) return null;
+    if (Number(row.expires_at) <= Date.now()) {
+      await deleteSessionByTokenHash(tokenHash);
+      return null;
+    }
+    return mapUserRow(row);
+  }
+
+  const db = await getSqliteDb();
+  const row = db
+    .prepare(
+      `SELECT u.id, u.email, u.name, u.created_at, s.expires_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ?`,
+    )
+    .get(tokenHash);
+
+  if (!row) return null;
+  if (Number(row.expires_at) <= Date.now()) {
+    await deleteSessionByTokenHash(tokenHash);
+    return null;
+  }
+  return mapUserRow(row);
+}
+
+export async function deleteSessionByTokenHash(
+  tokenHash: string,
+): Promise<void> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query("DELETE FROM sessions WHERE token_hash = $1", [tokenHash]);
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(tokenHash);
+}
+
+export async function listUserConversations(
+  userId: string,
+): Promise<Conversation[]> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    const { rows } = await pool.query(
+      `SELECT id, title, pinned, model, messages_json, created_at, updated_at
+       FROM conversations
+       WHERE user_id = $1
+       ORDER BY updated_at DESC`,
+      [userId],
+    );
+    return rows.map((row) =>
+      mapConversationRow(row as Record<string, unknown>),
+    );
+  }
+
+  const db = await getSqliteDb();
+  const rows = db
+    .prepare(
+      `SELECT id, title, pinned, model, messages_json, created_at, updated_at
+       FROM conversations
+       WHERE user_id = ?
+       ORDER BY updated_at DESC`,
+    )
+    .all(userId);
+  return rows.map(mapConversationRow);
+}
+
+export async function upsertUserConversation(
+  userId: string,
+  conv: Conversation,
+): Promise<void> {
+  const now = Date.now();
+  const messagesJson = JSON.stringify(
+    Array.isArray(conv.messages) ? conv.messages : [],
+  );
+  const title = conv.title || "Cuộc trò chuyện mới";
+  const createdAt = typeof conv.createdAt === "number" ? conv.createdAt : now;
+  const updatedAt = typeof conv.updatedAt === "number" ? conv.updatedAt : now;
+
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query(
+      `INSERT INTO conversations (id, user_id, title, pinned, model, messages_json, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT(id, user_id) DO UPDATE SET
+         title = EXCLUDED.title,
+         pinned = EXCLUDED.pinned,
+         model = EXCLUDED.model,
+         messages_json = EXCLUDED.messages_json,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        conv.id,
+        userId,
+        title,
+        Boolean(conv.pinned),
+        conv.model ?? null,
+        messagesJson,
+        createdAt,
+        updatedAt,
+      ],
+    );
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare(
+    `INSERT INTO conversations (id, user_id, title, pinned, model, messages_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id, user_id) DO UPDATE SET
+       title = excluded.title,
+       pinned = excluded.pinned,
+       model = excluded.model,
+       messages_json = excluded.messages_json,
+       updated_at = excluded.updated_at`,
+  ).run(
+    conv.id,
+    userId,
+    title,
+    conv.pinned ? 1 : 0,
+    conv.model ?? null,
+    messagesJson,
+    createdAt,
+    updatedAt,
+  );
+}
+
+export async function upsertUserConversationsBulk(
+  userId: string,
+  conversations: Conversation[],
+): Promise<void> {
+  const valid = conversations.filter(
+    (conv) => conv && typeof conv.id === "string" && Array.isArray(conv.messages),
+  );
+  if (valid.length === 0) return;
+
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const now = Date.now();
+      for (const conv of valid) {
+        await client.query(
+          `INSERT INTO conversations (id, user_id, title, pinned, model, messages_json, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT(id, user_id) DO UPDATE SET
+             title = EXCLUDED.title,
+             pinned = EXCLUDED.pinned,
+             model = EXCLUDED.model,
+             messages_json = EXCLUDED.messages_json,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            conv.id,
+            userId,
+            conv.title || "Cuộc trò chuyện mới",
+            Boolean(conv.pinned),
+            conv.model ?? null,
+            JSON.stringify(conv.messages),
+            typeof conv.createdAt === "number" ? conv.createdAt : now,
+            typeof conv.updatedAt === "number" ? conv.updatedAt : now,
+          ],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.exec("BEGIN");
+  try {
+    const now = Date.now();
+    const stmt = db.prepare(
+      `INSERT INTO conversations (id, user_id, title, pinned, model, messages_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id, user_id) DO UPDATE SET
+         title = excluded.title,
+         pinned = excluded.pinned,
+         model = excluded.model,
+         messages_json = excluded.messages_json,
+         updated_at = excluded.updated_at`,
+    );
+    for (const conv of valid) {
+      stmt.run(
+        conv.id,
+        userId,
+        conv.title || "Cuộc trò chuyện mới",
+        conv.pinned ? 1 : 0,
+        conv.model ?? null,
+        JSON.stringify(conv.messages),
+        typeof conv.createdAt === "number" ? conv.createdAt : now,
+        typeof conv.updatedAt === "number" ? conv.updatedAt : now,
+      );
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export async function deleteUserConversation(
+  userId: string,
+  conversationId: string,
+): Promise<void> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query(
+      "DELETE FROM conversations WHERE id = $1 AND user_id = $2",
+      [conversationId, userId],
+    );
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare("DELETE FROM conversations WHERE id = ? AND user_id = ?").run(
+    conversationId,
+    userId,
+  );
+}
+
+export async function clearUserConversations(userId: string): Promise<void> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query("DELETE FROM conversations WHERE user_id = $1", [userId]);
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare("DELETE FROM conversations WHERE user_id = ?").run(userId);
+}
+
+export async function getUserApiConfig(
+  userId: string,
+): Promise<ApiConfig | null> {
+  let rawJson: string | null = null;
+
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    const { rows } = await pool.query(
+      "SELECT api_config_json FROM user_settings WHERE user_id = $1",
+      [userId],
+    );
+    const row = rows[0] as Record<string, unknown> | undefined;
+    rawJson = row ? String(row.api_config_json) : null;
+  } else {
+    const db = await getSqliteDb();
+    const row = db
+      .prepare("SELECT api_config_json FROM user_settings WHERE user_id = ?")
+      .get(userId);
+    rawJson = row ? String(row.api_config_json) : null;
+  }
+
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (parsed && typeof parsed === "object") {
+      return parsed as ApiConfig;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserApiConfig(
+  userId: string,
+  apiConfig: ApiConfig,
+): Promise<void> {
+  const now = Date.now();
+  const json = JSON.stringify(apiConfig);
+
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query(
+      `INSERT INTO user_settings (user_id, api_config_json, updated_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT(user_id) DO UPDATE SET
+         api_config_json = EXCLUDED.api_config_json,
+         updated_at = EXCLUDED.updated_at`,
+      [userId, json, now],
+    );
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare(
+    `INSERT INTO user_settings (user_id, api_config_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       api_config_json = excluded.api_config_json,
+       updated_at = excluded.updated_at`,
+  ).run(userId, json, now);
+}
