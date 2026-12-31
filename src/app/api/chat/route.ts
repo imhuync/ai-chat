@@ -1,0 +1,421 @@
+import { NextResponse } from "next/server";
+import { resolveChatEndpoint } from "@/lib/api-utils";
+import {
+  extractUpstreamErrorMessage,
+  resolveUpstreamCredentials,
+  type IncomingApiConfig,
+} from "@/lib/server-config";
+import type { MessageAttachment } from "@/types/chat";
+
+interface IncomingMessage {
+  role: "user" | "assistant" | "system";
+  content: string;
+  attachments?: MessageAttachment[];
+}
+
+interface ChatRequestBody {
+  messages?: IncomingMessage[];
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  systemPrompt?: string;
+  apiConfig?: IncomingApiConfig;
+}
+
+type OpenAIContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string; format: "mp3" | "wav" } };
+
+interface OpenAIMessage {
+  role: "user" | "assistant" | "system";
+  content: string | OpenAIContentPart[];
+}
+
+const FILE_GENERATION_PROMPT = `[Khả năng tạo tệp tải xuống]
+Khi người dùng yêu cầu tạo, xuất hoặc gửi tệp để tải về (ví dụ: Excel .xlsx, Word .docx, PDF .pdf, PowerPoint .pptx, CSV, HTML, Markdown, JSON, mã nguồn...), hãy đặt toàn bộ nội dung tệp bên trong thẻ:
+<ai-file name="ten-tep.ext" title="Mô tả ngắn gọn">
+...nội dung...
+</ai-file>
+Quy định định dạng nội dung bên trong <ai-file>:
+- Với .xlsx: dùng JSON {"sheets":[{"name":"Tên sheet","rows":[["Cột 1","Cột 2"],["Giá trị 1",123]]}]} hoặc bảng Markdown.
+- Với .docx hoặc .pdf: dùng Markdown sạch (tiêu đề #, ##, ###, gạch đầu dòng, in đậm **...**, bảng |...|).
+- Với .pptx: dùng JSON {"slides":[{"title":"Tiêu đề","subtitle":"Phụ đề tùy chọn","bullets":["Ý 1","Ý 2"]}]} hoặc các slide Markdown ngăn cách bởi ---.
+- Với .csv, .md, .html, .json, .txt hoặc mã nguồn: xuất trực tiếp nội dung tệp thuần (không bọc thêm \`\`\` bên ngoài).
+Không dùng thẻ <ai-file> khi người dùng chỉ hỏi đáp thông thường.`;
+
+function formatMessagesForOpenAI(
+  messages: IncomingMessage[],
+  systemPrompt?: string,
+): OpenAIMessage[] {
+  const formatted: OpenAIMessage[] = [];
+
+  const trimmedSystem = systemPrompt?.trim();
+  const mergedSystem = trimmedSystem
+    ? `${trimmedSystem}\n\n${FILE_GENERATION_PROMPT}`
+    : FILE_GENERATION_PROMPT;
+  formatted.push({ role: "system", content: mergedSystem });
+
+  for (const msg of messages) {
+    if (!msg || !msg.role) continue;
+    if (msg.role === "system") {
+      if (msg.content?.trim()) {
+        formatted.push({ role: "system", content: msg.content });
+      }
+      continue;
+    }
+
+    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    const textLikeAttachments = attachments.filter(
+      (a) =>
+        (a.kind === "text" || a.kind === "document") &&
+        typeof a.textContent === "string",
+    );
+    const imageAttachments = attachments.filter(
+      (a) => a.kind === "image" && typeof a.dataUrl === "string",
+    );
+    const audioAttachments = attachments.filter(
+      (a) => a.kind === "audio" && typeof a.dataUrl === "string",
+    );
+
+    let textContent = typeof msg.content === "string" ? msg.content : "";
+
+    if (textLikeAttachments.length > 0 && msg.role === "user") {
+      const blocks = textLikeAttachments.map((file) => {
+        if (file.kind === "document") {
+          const metaParts: string[] = [];
+          if (file.summary) metaParts.push(file.summary);
+          if (file.truncated) metaParts.push("đã rút gọn");
+          const meta = metaParts.length > 0 ? ` (${metaParts.join(", ")})` : "";
+          return `Tài liệu đính kèm: \`${file.name}\`${meta}\n\`\`\`text\n${file.textContent}\n\`\`\``;
+        }
+        const ext = file.name.split(".").pop()?.toLowerCase() || "";
+        return `Tệp đính kèm: \`${file.name}\`\n\`\`\`${ext}\n${file.textContent}\n\`\`\``;
+      });
+      textContent = textContent.trim()
+        ? `${blocks.join("\n\n")}\n\n${textContent}`
+        : blocks.join("\n\n");
+    }
+
+    if (
+      (imageAttachments.length > 0 || audioAttachments.length > 0) &&
+      msg.role === "user"
+    ) {
+      const parts: OpenAIContentPart[] = [];
+      if (textContent.trim()) {
+        parts.push({ type: "text", text: textContent });
+      }
+      for (const img of imageAttachments) {
+        if (img.dataUrl) {
+          parts.push({ type: "image_url", image_url: { url: img.dataUrl } });
+        }
+      }
+      for (const audio of audioAttachments) {
+        if (audio.dataUrl) {
+          const commaIdx = audio.dataUrl.indexOf(",");
+          const base64Data =
+            commaIdx >= 0 ? audio.dataUrl.slice(commaIdx + 1) : audio.dataUrl;
+          const format: "mp3" | "wav" =
+            audio.audioFormat === "wav" ||
+            audio.name.toLowerCase().endsWith(".wav")
+              ? "wav"
+              : "mp3";
+          parts.push({
+            type: "input_audio",
+            input_audio: { data: base64Data, format },
+          });
+        }
+      }
+      formatted.push({ role: "user", content: parts });
+    } else {
+      formatted.push({ role: msg.role, content: textContent });
+    }
+  }
+
+  return formatted;
+}
+
+function encodeNormalizedEvent(payload: {
+  content?: string;
+  reasoning?: string;
+}): Uint8Array {
+  return new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function extractDeltaFromChunk(parsed: Record<string, unknown>): {
+  content?: string;
+  reasoning?: string;
+} {
+  const choices = parsed.choices;
+  if (Array.isArray(choices) && choices.length > 0) {
+    const first = choices[0] as Record<string, unknown>;
+    const delta = (first.delta || first.message) as
+      | Record<string, unknown>
+      | undefined;
+
+    if (delta) {
+      let content: string | undefined;
+      if (typeof delta.content === "string" && delta.content.length > 0) {
+        content = delta.content;
+      } else if (Array.isArray(delta.content)) {
+        const joined = delta.content
+          .map((part) =>
+            part && typeof part === "object" && "text" in part
+              ? String((part as { text?: unknown }).text || "")
+              : "",
+          )
+          .join("");
+        if (joined) content = joined;
+      }
+
+      const rawReasoning =
+        typeof delta.reasoning_content === "string"
+          ? delta.reasoning_content
+          : typeof delta.reasoning === "string"
+            ? delta.reasoning
+            : undefined;
+
+      return {
+        content,
+        reasoning: rawReasoning && rawReasoning.length > 0 ? rawReasoning : undefined,
+      };
+    }
+  }
+
+  return {};
+}
+
+export async function POST(req: Request) {
+  let body: ChatRequestBody;
+  try {
+    body = (await req.json()) as ChatRequestBody;
+  } catch {
+    return NextResponse.json(
+      { error: "Dữ liệu yêu cầu không hợp lệ (JSON lỗi)." },
+      { status: 400 },
+    );
+  }
+
+  const creds = resolveUpstreamCredentials(body.apiConfig);
+  if (!creds.ok) {
+    return NextResponse.json({ error: creds.error }, { status: creds.status });
+  }
+
+  const model = (body.model || body.apiConfig?.model || creds.defaultModel || "").trim();
+  if (!model) {
+    return NextResponse.json(
+      {
+        error:
+          "Chưa chọn mô hình (Model ID). Vui lòng nhập hoặc chọn model ở thanh trên cùng hoặc trong Cài đặt API.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  if (rawMessages.length === 0) {
+    return NextResponse.json(
+      { error: "Không có tin nhắn nào để gửi." },
+      { status: 400 },
+    );
+  }
+
+  const endpoint = resolveChatEndpoint(creds.baseUrl);
+  const payload: Record<string, unknown> = {
+    model,
+    messages: formatMessagesForOpenAI(rawMessages, body.systemPrompt),
+    stream: true,
+  };
+
+  if (typeof body.temperature === "number" && Number.isFinite(body.temperature)) {
+    payload.temperature = Math.min(2, Math.max(0, body.temperature));
+  }
+  if (
+    typeof body.maxTokens === "number" &&
+    Number.isFinite(body.maxTokens) &&
+    body.maxTokens > 0
+  ) {
+    payload.max_tokens = Math.round(body.maxTokens);
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        ...creds.headers,
+        Accept: "text/event-stream, application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: req.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return new Response(null, { status: 499 });
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    return NextResponse.json(
+      {
+        error:
+          "Không thể kết nối tới API bên ngoài. Kiểm tra lại Base URL, mạng hoặc trạng thái Deploy Portal.",
+        details: detail,
+      },
+      { status: 502 },
+    );
+  }
+
+  if (!upstream.ok) {
+    const rawErr = await upstream.text().catch(() => "");
+    const { message, details } = extractUpstreamErrorMessage(
+      rawErr,
+      upstream.status,
+    );
+    return NextResponse.json(
+      { error: message, status: upstream.status, details },
+      { status: upstream.status },
+    );
+  }
+
+  const contentType = upstream.headers.get("content-type") || "";
+  const encoder = new TextEncoder();
+
+  // Fallback for non-streaming JSON responses from custom Deploy Portals
+  if (contentType.includes("application/json")) {
+    try {
+      const json = (await upstream.json()) as Record<string, unknown>;
+      const delta = extractDeltaFromChunk(json);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (delta.content || delta.reasoning) {
+            controller.enqueue(encodeNormalizedEvent(delta));
+          }
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        },
+      });
+    } catch {
+      return NextResponse.json(
+        { error: "API trả về JSON không hợp lệ." },
+        { status: 502 },
+      );
+    }
+  }
+
+  if (!upstream.body) {
+    return NextResponse.json(
+      { error: "API không trả về luồng dữ liệu." },
+      { status: 502 },
+    );
+  }
+
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let buffer = "";
+      let sentDone = false;
+
+      const processLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(":")) return;
+        if (!line.startsWith("data:")) return;
+
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) return;
+        if (dataStr === "[DONE]") {
+          if (!sentDone) {
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            sentDone = true;
+          }
+          return;
+        }
+
+        try {
+          const parsed = JSON.parse(dataStr) as Record<string, unknown>;
+          if (parsed.error) {
+            const errMsg =
+              typeof parsed.error === "string"
+                ? parsed.error
+                : typeof (parsed.error as { message?: unknown }).message ===
+                    "string"
+                  ? String((parsed.error as { message: string }).message)
+                  : "Lỗi trong luồng phản hồi từ API.";
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ error: errMsg })}\n\n`),
+            );
+            return;
+          }
+          const delta = extractDeltaFromChunk(parsed);
+          if (delta.content || delta.reasoning) {
+            controller.enqueue(encodeNormalizedEvent(delta));
+          }
+        } catch {
+          // Skip malformed keep-alive or partial fragments
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            processLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const line of buffer.split(/\r?\n/)) {
+            processLine(line);
+          }
+        }
+        if (!sentDone) {
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+        }
+        controller.close();
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          controller.close();
+          return;
+        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Mất kết nối trong khi nhận dữ liệu từ API.";
+        try {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ error: message })}\n\n`),
+          );
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        } catch {
+          // Stream already closed
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    },
+    cancel() {
+      reader.cancel().catch(() => {});
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
