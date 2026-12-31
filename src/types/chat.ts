@@ -1,0 +1,83 @@
+export type ThemeMode = "light" | "dark" | "system";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  createdAt: number;
+}
+
+export interface MessageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: "image" | "text" | "document" | "audio";
+  dataUrl?: string;
+  textContent?: string;
+  audioFormat?: "mp3" | "wav";
+  summary?: string;
+  truncated?: boolean;
+  size: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  reasoning?: string;
+  attachments?: MessageAttachment[];
+  model?: string;
+  createdAt: number;
+  error?: string;
+  latencyMs?: number;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  pinned?: boolean;
+  model?: string;
+  messages: ChatMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CustomHeaderEntry {
+  key: string;
+  value: string;
+}
+
+export interface ApiConfig {
+  mode: "server" | "custom";
+  providerId: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemPrompt: string;
+  temperature: number;
+  maxTokens?: number;
+  customHeaders: CustomHeaderEntry[];
+}
+
+export interface ServerConfigInfo {
+  hasServerApiKey: boolean;
+  hasServerBaseUrl: boolean;
+  defaultModel: string;
+  providerName: string;
+  baseUrlHost: string | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  ownedBy?: string;
+}
+
+export interface TestConnectionResult {
+  ok: boolean;
+  latencyMs: number;
+  modelsCount?: number;
+  sampleModels?: string[];
+  status?: number;
+  error?: string;
+  endpoint: string;
+}
