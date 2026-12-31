@@ -1,9 +1,17 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  serverExternalPackages: [
+    "unpdf",
+    "mammoth",
+    "xlsx",
+    "docx",
+    "pdf-lib",
+    "@pdf-lib/fontkit",
+    "pptxgenjs",
+  ],
   turbopack: {
     rules: {
       "*.css": {
