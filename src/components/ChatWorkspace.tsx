@@ -1,0 +1,1152 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown } from "lucide-react";
+import type {
+  ApiConfig,
+  AuthUser,
+  ChatMessage,
+  Conversation,
+  MessageAttachment,
+  ModelInfo,
+  ServerConfigInfo,
+} from "@/types/chat";
+import { PROVIDER_PRESETS } from "@/lib/presets";
+import { extractHost, parseThinkTags } from "@/lib/api-utils";
+import {
+  DEFAULT_API_CONFIG,
+  createConversation,
+  createId,
+  exportAllConversationsJson,
+  exportConversationMarkdown,
+  generateTitleFromPrompt,
+  loadApiConfig,
+  saveApiConfig,
+} from "@/lib/storage";
+import {
+  clearConversationsAsync,
+  loadConversationsAsync,
+  saveConversationsAsync,
+} from "@/lib/db";
+import { Sidebar } from "./Sidebar";
+import { TopBar } from "./TopBar";
+import { WelcomeScreen } from "./WelcomeScreen";
+import { MessageItem } from "./MessageItem";
+import { ChatComposer } from "./ChatComposer";
+import { SettingsModal } from "./SettingsModal";
+import { AuthModal } from "./AuthModal";
+
+const EMPTY_SERVER_CONFIG: ServerConfigInfo = {
+  hasServerApiKey: false,
+  hasServerBaseUrl: false,
+  defaultModel: "",
+  providerName: "Deploy Portal",
+  baseUrlHost: null,
+};
+
+async function fetchAccountData(): Promise<{
+  conversations: Conversation[];
+  apiConfig: ApiConfig | null;
+}> {
+  const [convRes, settingsRes] = await Promise.all([
+    fetch("/api/conversations", { cache: "no-store" }),
+    fetch("/api/user-settings", { cache: "no-store" }),
+  ]);
+  const convJson = convRes.ok
+    ? ((await convRes.json()) as { conversations?: Conversation[] })
+    : { conversations: [] };
+  const settingsJson = settingsRes.ok
+    ? ((await settingsRes.json()) as { apiConfig?: ApiConfig | null })
+    : { apiConfig: null };
+  return {
+    conversations: Array.isArray(convJson.conversations)
+      ? convJson.conversations
+      : [],
+    apiConfig: settingsJson.apiConfig ?? null,
+  };
+}
+
+export function ChatWorkspace() {
+  const [hydrated, setHydrated] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authModalMode, setAuthModalMode] = useState<
+    "login" | "register" | null
+  >(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [apiConfig, setApiConfig] = useState<ApiConfig>(DEFAULT_API_CONFIG);
+  const [serverConfig, setServerConfig] =
+    useState<ServerConfigInfo>(EMPTY_SERVER_CONFIG);
+  const [fetchedModels, setFetchedModels] = useState<ModelInfo[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(
+    null,
+  );
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [focusTrigger, setFocusTrigger] = useState(0);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const userRef = useRef<AuthUser | null>(null);
+  const syncTimersRef = useRef<Map<string, number>>(new Map());
+  const conversationsRef = useRef<Conversation[]>([]);
+  const autoTitledIdsRef = useRef<Set<string>>(new Set());
+  const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  const cancelAllSyncTimers = useCallback(() => {
+    for (const timer of syncTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    syncTimersRef.current.clear();
+  }, []);
+
+  const syncConversationToServer = useCallback(
+    async (conv: Conversation) => {
+      if (!userRef.current) return;
+      try {
+        await fetch("/api/conversations", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conversation: conv }),
+        });
+      } catch {
+        // Ignore transient network errors
+      }
+    },
+    [],
+  );
+
+  const scheduleConversationSync = useCallback(
+    (convId: string, immediate = false) => {
+      if (!userRef.current) return;
+      const existingTimer = syncTimersRef.current.get(convId);
+      if (existingTimer) {
+        window.clearTimeout(existingTimer);
+        syncTimersRef.current.delete(convId);
+      }
+
+      const flush = () => {
+        syncTimersRef.current.delete(convId);
+        const found = conversationsRef.current.find((c) => c.id === convId);
+        if (found) {
+          void syncConversationToServer(found);
+        }
+      };
+
+      if (immediate) {
+        // Flush on next microtask so latest state ref is populated
+        window.setTimeout(flush, 0);
+      } else {
+        const timer = window.setTimeout(flush, 400);
+        syncTimersRef.current.set(convId, timer);
+      }
+    },
+    [syncConversationToServer],
+  );
+
+  // Hydrate auth session + server config + conversations
+  useEffect(() => {
+    let active = true;
+
+    Promise.all([
+      fetch("/api/config", { cache: "no-store" })
+        .then((res) => (res.ok ? (res.json() as Promise<ServerConfigInfo>) : null))
+        .catch(() => null),
+      fetch("/api/auth/me", { cache: "no-store" })
+        .then((res) =>
+          res.ok ? (res.json() as Promise<{ user: AuthUser | null }>) : null,
+        )
+        .catch(() => null),
+    ])
+      .then(async ([info, me]) => {
+        if (!active) return;
+        const resolvedServer = info ?? EMPTY_SERVER_CONFIG;
+        if (info) setServerConfig(info);
+
+        const loggedInUser = me?.user ?? null;
+        if (loggedInUser) {
+          setUser(loggedInUser);
+          userRef.current = loggedInUser;
+          const accountData = await fetchAccountData();
+          if (!active) return;
+          setConversations(accountData.conversations);
+          if (accountData.conversations.length > 0) {
+            setActiveId(accountData.conversations[0].id);
+          }
+          if (accountData.apiConfig) {
+            setApiConfig(accountData.apiConfig);
+          } else if (resolvedServer.hasServerBaseUrl) {
+            setApiConfig({
+              ...DEFAULT_API_CONFIG,
+              mode: "server",
+              model: resolvedServer.defaultModel || "",
+            });
+          } else {
+            setApiConfig(DEFAULT_API_CONFIG);
+          }
+          return;
+        }
+
+        // Guest mode: IndexedDB + localStorage
+        const storedConfig = loadApiConfig();
+        if (storedConfig) {
+          setApiConfig(
+            storedConfig.mode === "server" &&
+              !storedConfig.model &&
+              resolvedServer.defaultModel
+              ? { ...storedConfig, model: resolvedServer.defaultModel }
+              : storedConfig,
+          );
+        } else if (resolvedServer.hasServerBaseUrl) {
+          setApiConfig({
+            ...DEFAULT_API_CONFIG,
+            mode: "server",
+            model: resolvedServer.defaultModel || "",
+          });
+        }
+
+        const storedConversations = await loadConversationsAsync();
+        if (!active) return;
+        setConversations(storedConversations);
+        if (storedConversations.length > 0) {
+          const latest = [...storedConversations].sort(
+            (a, b) => b.updatedAt - a.updatedAt,
+          )[0];
+          setActiveId(latest.id);
+        }
+      })
+      .finally(() => {
+        if (active) setHydrated(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist guest conversations to IndexedDB (only when logged out)
+  useEffect(() => {
+    if (!hydrated || user) return;
+    if (!streamingMessageId) {
+      void saveConversationsAsync(conversations);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveConversationsAsync(conversations);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [conversations, hydrated, streamingMessageId, user]);
+
+  // Persist guest API config to localStorage (only when logged out)
+  useEffect(() => {
+    if (!hydrated || user) return;
+    saveApiConfig(apiConfig);
+  }, [apiConfig, hydrated, user]);
+
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeId) ?? null,
+    [conversations, activeId],
+  );
+
+  const isConfigured = useMemo(() => {
+    if (apiConfig.mode === "server") {
+      return serverConfig.hasServerBaseUrl;
+    }
+    return Boolean(apiConfig.baseUrl.trim());
+  }, [apiConfig.mode, apiConfig.baseUrl, serverConfig.hasServerBaseUrl]);
+
+  const currentModel = useMemo(() => {
+    return (
+      apiConfig.model.trim() ||
+      serverConfig.defaultModel ||
+      fetchedModels[0]?.id ||
+      ""
+    );
+  }, [apiConfig.model, serverConfig.defaultModel, fetchedModels]);
+
+  const apiStatusLabel = useMemo(() => {
+    if (apiConfig.mode === "server") {
+      if (serverConfig.hasServerBaseUrl) {
+        return serverConfig.baseUrlHost || serverConfig.providerName;
+      }
+      return "Deploy Portal";
+    }
+    if (apiConfig.baseUrl.trim()) {
+      return (
+        extractHost(apiConfig.baseUrl) ||
+        PROVIDER_PRESETS.find((p) => p.id === apiConfig.providerId)?.shortName ||
+        "API tùy chỉnh"
+      );
+    }
+    return "Chưa kết nối API";
+  }, [apiConfig, serverConfig]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom < 120;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom);
+  }, []);
+
+  // Smart auto-scroll when active messages update
+  useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeConversation?.messages, streamingMessageId]);
+
+  const stopStreaming = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
+  const handleNewChat = useCallback(() => {
+    stopStreaming();
+    setActiveId(null);
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    setFocusTrigger((n) => n + 1);
+  }, [stopStreaming]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        handleNewChat();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [handleNewChat]);
+
+  const saveAccountApiConfig = useCallback(async (next: ApiConfig) => {
+    if (!userRef.current) return;
+    try {
+      await fetch("/api/user-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiConfig: next }),
+      });
+    } catch {
+      // Ignore transient network errors
+    }
+  }, []);
+
+  const handleAuthSuccess = useCallback(
+    async (loggedInUser: AuthUser, importGuest: boolean) => {
+      stopStreaming();
+      cancelAllSyncTimers();
+
+      const guestConversations = conversationsRef.current;
+      const guestConfig = apiConfig;
+
+      userRef.current = loggedInUser;
+      setUser(loggedInUser);
+      setFetchedModels([]);
+      setModelsError(null);
+
+      if (importGuest && guestConversations.length > 0) {
+        try {
+          await fetch("/api/conversations", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversations: guestConversations }),
+          });
+          await clearConversationsAsync();
+        } catch {
+          // Keep going to fetch account state
+        }
+      }
+
+      const accountData = await fetchAccountData();
+      setConversations(accountData.conversations);
+      setActiveId(
+        accountData.conversations.length > 0
+          ? accountData.conversations[0].id
+          : null,
+      );
+
+      if (accountData.apiConfig) {
+        setApiConfig(accountData.apiConfig);
+      } else if (importGuest && guestConfig.baseUrl.trim()) {
+        setApiConfig(guestConfig);
+        void saveAccountApiConfig(guestConfig);
+      } else if (serverConfig.hasServerBaseUrl) {
+        setApiConfig({
+          ...DEFAULT_API_CONFIG,
+          mode: "server",
+          model: serverConfig.defaultModel || "",
+        });
+      } else {
+        setApiConfig(DEFAULT_API_CONFIG);
+      }
+    },
+    [apiConfig, cancelAllSyncTimers, saveAccountApiConfig, serverConfig, stopStreaming],
+  );
+
+  const handleLogout = useCallback(async () => {
+    stopStreaming();
+    cancelAllSyncTimers();
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore network error during logout
+    }
+    userRef.current = null;
+    setUser(null);
+    setFetchedModels([]);
+    setModelsError(null);
+    setActiveId(null);
+
+    const guestConversations = await loadConversationsAsync();
+    setConversations(guestConversations);
+    if (guestConversations.length > 0) {
+      const latest = [...guestConversations].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      )[0];
+      setActiveId(latest.id);
+    }
+
+    const storedConfig = loadApiConfig();
+    if (storedConfig) {
+      setApiConfig(storedConfig);
+    } else if (serverConfig.hasServerBaseUrl) {
+      setApiConfig({
+        ...DEFAULT_API_CONFIG,
+        mode: "server",
+        model: serverConfig.defaultModel || "",
+      });
+    } else {
+      setApiConfig(DEFAULT_API_CONFIG);
+    }
+  }, [cancelAllSyncTimers, serverConfig, stopStreaming]);
+
+  const handleRefreshModels = useCallback(async () => {
+    if (!isConfigured) return;
+    setModelsLoading(true);
+    setModelsError(null);
+    try {
+      const res = await fetch("/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiConfig }),
+      });
+      const data = (await res.json()) as {
+        models?: ModelInfo[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setModelsError(data.error || "Không thể tải danh sách model.");
+        return;
+      }
+      setFetchedModels(Array.isArray(data.models) ? data.models : []);
+    } catch {
+      setModelsError("Lỗi kết nối khi tải danh sách model.");
+    } finally {
+      setModelsLoading(false);
+    }
+  }, [apiConfig, isConfigured]);
+
+  const updateAssistantMessage = useCallback(
+    (
+      convId: string,
+      assistantId: string,
+      updater: (msg: ChatMessage) => ChatMessage,
+      immediateSync = false,
+    ) => {
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== convId) return c;
+          return {
+            ...c,
+            updatedAt: Date.now(),
+            messages: c.messages.map((m) =>
+              m.id === assistantId ? updater(m) : m,
+            ),
+          };
+        }),
+      );
+      scheduleConversationSync(convId, immediateSync);
+    },
+    [scheduleConversationSync],
+  );
+
+  const requestAiTitle = useCallback(
+    async (
+      convId: string,
+      userMessage: string,
+      assistantMessage: string,
+      attachmentNames: string[],
+      modelToUse: string,
+    ) => {
+      try {
+        const res = await fetch("/api/title", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userMessage,
+            assistantMessage,
+            attachmentNames,
+            model: modelToUse,
+            apiConfig,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { title?: string | null };
+        const nextTitle =
+          typeof data.title === "string" ? data.title.trim() : "";
+        if (!nextTitle || manuallyRenamedIdsRef.current.has(convId)) return;
+
+        setConversations((prev) =>
+          prev.map((c) => (c.id === convId ? { ...c, title: nextTitle } : c)),
+        );
+        scheduleConversationSync(convId, true);
+      } catch {
+        // Keep fallback prompt-derived title silently
+      }
+    },
+    [apiConfig, scheduleConversationSync],
+  );
+
+  const streamCompletion = useCallback(
+    async (
+      convId: string,
+      historyMessages: ChatMessage[],
+      assistantId: string,
+      modelToUse: string,
+      shouldAutoTitle = false,
+    ) => {
+      stopStreaming();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      setStreamingMessageId(assistantId);
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+
+      const startedAt = Date.now();
+      let rawContent = "";
+      let sseReasoning = "";
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: historyMessages
+              .filter((m) => !m.error && (m.content || m.attachments?.length))
+              .map((m) => ({
+                role: m.role,
+                content: m.content,
+                attachments: m.attachments,
+              })),
+            model: modelToUse,
+            temperature: apiConfig.temperature,
+            maxTokens: apiConfig.maxTokens,
+            systemPrompt: apiConfig.systemPrompt,
+            apiConfig,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          let message = `Lỗi HTTP ${res.status} từ máy chủ.`;
+          try {
+            const errJson = (await res.json()) as { error?: string };
+            if (errJson?.error) message = errJson.error;
+          } catch {
+            // Keep generic message
+          }
+          updateAssistantMessage(
+            convId,
+            assistantId,
+            (msg) => ({
+              ...msg,
+              error: message,
+              latencyMs: Date.now() - startedAt,
+            }),
+            true,
+          );
+          return;
+        }
+
+        if (!res.body) {
+          updateAssistantMessage(
+            convId,
+            assistantId,
+            (msg) => ({
+              ...msg,
+              error: "Không nhận được luồng dữ liệu từ API.",
+              latencyMs: Date.now() - startedAt,
+            }),
+            true,
+          );
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let streamError: string | null = null;
+
+        const applyDelta = () => {
+          const parsed = parseThinkTags(rawContent);
+          const combinedReasoning = [sseReasoning.trim(), parsed.reasoning]
+            .filter(Boolean)
+            .join("\n\n");
+
+          updateAssistantMessage(convId, assistantId, (msg) => ({
+            ...msg,
+            content: parsed.content,
+            reasoning: combinedReasoning || undefined,
+          }));
+        };
+
+        const handleSseLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) return;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === "[DONE]") return;
+
+          try {
+            const delta = JSON.parse(dataStr) as {
+              content?: string;
+              reasoning?: string;
+              error?: string;
+            };
+            if (delta.error) {
+              streamError = delta.error;
+              return;
+            }
+            if (delta.reasoning) {
+              sseReasoning += delta.reasoning;
+            }
+            if (delta.content) {
+              rawContent += delta.content;
+            }
+            applyDelta();
+          } catch {
+            // Ignore malformed fragment
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            handleSseLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const line of buffer.split(/\r?\n/)) {
+            handleSseLine(line);
+          }
+        }
+
+        const elapsed = Date.now() - startedAt;
+        const finalParsed = parseThinkTags(rawContent);
+        const finalContent = finalParsed.content.trim();
+        if (streamError) {
+          updateAssistantMessage(
+            convId,
+            assistantId,
+            (msg) => ({
+              ...msg,
+              error: streamError || undefined,
+              latencyMs: elapsed,
+            }),
+            true,
+          );
+        } else {
+          updateAssistantMessage(
+            convId,
+            assistantId,
+            (msg) => ({
+              ...msg,
+              latencyMs: elapsed,
+              error:
+                !finalContent && !msg.reasoning
+                  ? "Mô hình trả về phản hồi rỗng. Hãy thử lại hoặc kiểm tra Model ID."
+                  : undefined,
+            }),
+            true,
+          );
+
+          if (
+            shouldAutoTitle &&
+            finalContent &&
+            !autoTitledIdsRef.current.has(convId) &&
+            !manuallyRenamedIdsRef.current.has(convId)
+          ) {
+            autoTitledIdsRef.current.add(convId);
+            const firstUser = historyMessages.find((m) => m.role === "user");
+            void requestAiTitle(
+              convId,
+              firstUser?.content || "",
+              finalContent,
+              firstUser?.attachments?.map((a) => a.name) || [],
+              modelToUse,
+            );
+          }
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          updateAssistantMessage(
+            convId,
+            assistantId,
+            (msg) => ({
+              ...msg,
+              latencyMs: Date.now() - startedAt,
+            }),
+            true,
+          );
+          return;
+        }
+        updateAssistantMessage(
+          convId,
+          assistantId,
+          (msg) => ({
+            ...msg,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Không thể kết nối tới máy chủ chat.",
+            latencyMs: Date.now() - startedAt,
+          }),
+          true,
+        );
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setStreamingMessageId((prev) => (prev === assistantId ? null : prev));
+      }
+    },
+    [apiConfig, requestAiTitle, stopStreaming, updateAssistantMessage],
+  );
+
+  const handleSend = useCallback(
+    (text: string, attachments: MessageAttachment[]) => {
+      const now = Date.now();
+      const userMessage: ChatMessage = {
+        id: createId(),
+        role: "user",
+        content: text,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        createdAt: now,
+      };
+      const assistantMessage: ChatMessage = {
+        id: createId(),
+        role: "assistant",
+        content: "",
+        model: currentModel || undefined,
+        createdAt: now + 1,
+      };
+
+      const titleSeed =
+        text ||
+        (attachments[0] ? `Tệp: ${attachments[0].name}` : "Cuộc trò chuyện mới");
+
+      let targetConvId = activeId;
+      let nextHistory: ChatMessage[] = [];
+      let isFirstTurn = false;
+
+      if (!targetConvId || !conversations.some((c) => c.id === targetConvId)) {
+        isFirstTurn = true;
+        const newConv = createConversation(currentModel || undefined);
+        newConv.title = generateTitleFromPrompt(titleSeed);
+        newConv.messages = [userMessage, assistantMessage];
+        newConv.updatedAt = now;
+        targetConvId = newConv.id;
+        nextHistory = [userMessage];
+        setConversations((prev) => [newConv, ...prev]);
+        setActiveId(newConv.id);
+      } else {
+        const existing = conversations.find((c) => c.id === targetConvId)!;
+        isFirstTurn = existing.messages.length === 0;
+        nextHistory = [...existing.messages, userMessage];
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetConvId
+              ? {
+                  ...c,
+                  title: isFirstTurn
+                    ? generateTitleFromPrompt(titleSeed)
+                    : c.title,
+                  model: currentModel || c.model,
+                  updatedAt: now,
+                  messages: [...c.messages, userMessage, assistantMessage],
+                }
+              : c,
+          ),
+        );
+      }
+
+      if (!isConfigured) {
+        updateAssistantMessage(
+          targetConvId,
+          assistantMessage.id,
+          (msg) => ({
+            ...msg,
+            error:
+              "Chưa cấu hình kết nối API bên ngoài. Hãy mở Cài đặt API để nhập Base URL và API Key của Deploy Portal.",
+          }),
+          true,
+        );
+        return;
+      }
+
+      scheduleConversationSync(targetConvId, true);
+      void streamCompletion(
+        targetConvId,
+        nextHistory,
+        assistantMessage.id,
+        currentModel,
+        isFirstTurn,
+      );
+    },
+    [
+      activeId,
+      conversations,
+      currentModel,
+      isConfigured,
+      scheduleConversationSync,
+      streamCompletion,
+      updateAssistantMessage,
+    ],
+  );
+
+  const handleRegenerate = useCallback(
+    (assistantMessageId: string) => {
+      if (!activeConversation) return;
+      const idx = activeConversation.messages.findIndex(
+        (m) => m.id === assistantMessageId,
+      );
+      if (idx <= 0) return;
+
+      const historyBefore = activeConversation.messages.slice(0, idx);
+      const now = Date.now();
+      const freshAssistant: ChatMessage = {
+        id: createId(),
+        role: "assistant",
+        content: "",
+        model: currentModel || undefined,
+        createdAt: now,
+      };
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === activeConversation.id
+            ? {
+                ...c,
+                updatedAt: now,
+                messages: [...historyBefore, freshAssistant],
+              }
+            : c,
+        ),
+      );
+      scheduleConversationSync(activeConversation.id, true);
+
+      void streamCompletion(
+        activeConversation.id,
+        historyBefore,
+        freshAssistant.id,
+        currentModel,
+      );
+    },
+    [activeConversation, currentModel, scheduleConversationSync, streamCompletion],
+  );
+
+  const handleEditUserMessage = useCallback(
+    (messageId: string, newContent: string) => {
+      if (!activeConversation) return;
+      const idx = activeConversation.messages.findIndex(
+        (m) => m.id === messageId,
+      );
+      if (idx === -1) return;
+
+      const original = activeConversation.messages[idx];
+      const editedUser: ChatMessage = {
+        ...original,
+        content: newContent,
+      };
+      const now = Date.now();
+      const freshAssistant: ChatMessage = {
+        id: createId(),
+        role: "assistant",
+        content: "",
+        model: currentModel || undefined,
+        createdAt: now,
+      };
+      const historyUpToEdited = [
+        ...activeConversation.messages.slice(0, idx),
+        editedUser,
+      ];
+
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === activeConversation.id
+            ? {
+                ...c,
+                updatedAt: now,
+                messages: [...historyUpToEdited, freshAssistant],
+              }
+            : c,
+        ),
+      );
+      scheduleConversationSync(activeConversation.id, true);
+
+      void streamCompletion(
+        activeConversation.id,
+        historyUpToEdited,
+        freshAssistant.id,
+        currentModel,
+      );
+    },
+    [activeConversation, currentModel, scheduleConversationSync, streamCompletion],
+  );
+
+  const handleRenameConversation = useCallback(
+    (id: string, title: string) => {
+      manuallyRenamedIdsRef.current.add(id);
+      setConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, title } : c)),
+      );
+      scheduleConversationSync(id, true);
+    },
+    [scheduleConversationSync],
+  );
+
+  const handleTogglePin = useCallback(
+    (id: string) => {
+      setConversations((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c)),
+      );
+      scheduleConversationSync(id, true);
+    },
+    [scheduleConversationSync],
+  );
+
+  const handleDeleteConversation = useCallback(
+    (id: string) => {
+      if (id === activeId) {
+        stopStreaming();
+        setActiveId(null);
+      }
+      const timer = syncTimersRef.current.get(id);
+      if (timer) {
+        window.clearTimeout(timer);
+        syncTimersRef.current.delete(id);
+      }
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      if (userRef.current) {
+        void fetch(`/api/conversations/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
+    },
+    [activeId, stopStreaming],
+  );
+
+  const handleClearAll = useCallback(() => {
+    stopStreaming();
+    cancelAllSyncTimers();
+    setConversations([]);
+    setActiveId(null);
+    if (userRef.current) {
+      void fetch("/api/conversations", { method: "DELETE" }).catch(() => {});
+    } else {
+      void clearConversationsAsync();
+    }
+  }, [cancelAllSyncTimers, stopStreaming]);
+
+  const handleSelectConversation = useCallback(
+    (id: string) => {
+      if (id === activeId) return;
+      stopStreaming();
+      setActiveId(id);
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+    },
+    [activeId, stopStreaming],
+  );
+
+  const handleSelectModel = useCallback(
+    (model: string) => {
+      setApiConfig((prev) => {
+        const next = { ...prev, model };
+        if (userRef.current) {
+          void saveAccountApiConfig(next);
+        }
+        return next;
+      });
+    },
+    [saveAccountApiConfig],
+  );
+
+  const messages = activeConversation?.messages ?? [];
+  const isStreaming = Boolean(streamingMessageId);
+
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-[var(--surface-main)]">
+      <Sidebar
+        open={sidebarOpen}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onCollapseDesktop={() => setSidebarOpen(false)}
+        conversations={conversations}
+        activeId={activeId}
+        onSelectConversation={handleSelectConversation}
+        onNewChat={handleNewChat}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onTogglePin={handleTogglePin}
+        apiStatusLabel={apiStatusLabel}
+        apiConfigured={isConfigured}
+        onOpenSettings={() => setSettingsOpen(true)}
+        user={user}
+        onOpenAuth={(mode) => setAuthModalMode(mode)}
+        onLogout={() => void handleLogout()}
+      />
+
+      <main className="relative flex min-w-0 flex-1 flex-col bg-[var(--surface-main)]">
+        <TopBar
+          sidebarOpen={sidebarOpen}
+          onOpenSidebarDesktop={() => setSidebarOpen(true)}
+          onOpenSidebarMobile={() => setMobileSidebarOpen(true)}
+          onNewChat={handleNewChat}
+          currentModel={currentModel}
+          onSelectModel={handleSelectModel}
+          fetchedModels={fetchedModels}
+          modelsLoading={modelsLoading}
+          modelsError={modelsError}
+          onRefreshModels={() => void handleRefreshModels()}
+          canExport={messages.length > 0}
+          onExportMarkdown={() => {
+            if (activeConversation) {
+              exportConversationMarkdown(activeConversation);
+            }
+          }}
+          isConfigured={isConfigured}
+        />
+
+        {/* Scrollable chat canvas */}
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="chat-scroll flex flex-1 flex-col overflow-y-auto"
+        >
+          {messages.length === 0 ? (
+            <WelcomeScreen
+              isConfigured={isConfigured}
+              onSelectPrompt={(prompt) => handleSend(prompt, [])}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          ) : (
+            <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
+              {messages.map((msg) => (
+                <MessageItem
+                  key={msg.id}
+                  message={msg}
+                  isStreaming={msg.id === streamingMessageId}
+                  onRegenerate={
+                    msg.role === "assistant" && !isStreaming
+                      ? () => handleRegenerate(msg.id)
+                      : undefined
+                  }
+                  onEditUserMessage={
+                    msg.role === "user" && !isStreaming
+                      ? handleEditUserMessage
+                      : undefined
+                  }
+                  onOpenSettings={() => setSettingsOpen(true)}
+                />
+              ))}
+              <div className="h-2" />
+            </div>
+          )}
+        </div>
+
+        {/* Scroll-to-bottom floating action button */}
+        {showScrollBottom && messages.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              isNearBottomRef.current = true;
+              scrollToBottom("smooth");
+            }}
+            aria-label="Cuộn xuống cuối"
+            className="absolute bottom-[112px] left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        )}
+
+        <ChatComposer
+          isStreaming={isStreaming}
+          onSend={handleSend}
+          onStop={stopStreaming}
+          focusTrigger={focusTrigger}
+        />
+      </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        apiConfig={apiConfig}
+        serverConfig={serverConfig}
+        fetchedModels={fetchedModels}
+        onSave={(next) => {
+          setApiConfig(next);
+          setModelsError(null);
+          if (userRef.current) {
+            void saveAccountApiConfig(next);
+          }
+        }}
+        onModelsFetched={setFetchedModels}
+        onExportAll={() => exportAllConversationsJson(conversations)}
+        onClearAll={handleClearAll}
+        conversationsCount={conversations.length}
+      />
+
+      <AuthModal
+        mode={authModalMode}
+        onClose={() => setAuthModalMode(null)}
+        onSwitchMode={(next) => setAuthModalMode(next)}
+        guestConversationsCount={user ? 0 : conversations.length}
+        onAuthSuccess={handleAuthSuccess}
+      />
+    </div>
+  );
+}
