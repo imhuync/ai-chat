@@ -12,8 +12,6 @@ import {
   Copy,
   Download,
   Loader2,
-  Maximize2,
-  Minimize2,
   Pencil,
   RefreshCw,
   Settings,
@@ -545,38 +543,45 @@ export const MessageItem = memo(function MessageItem({
             message.content.length > 600 ||
             message.content.split("\n").length > 14;
           return (
-            <div className="max-w-[88%] rounded-3xl bg-[var(--surface-user-bubble)] px-4.5 py-3 text-[15px] leading-[1.6] text-[var(--ink-primary)] sm:max-w-[78%]">
+            <div className="relative max-w-[88%] rounded-3xl bg-[var(--surface-user-bubble)] px-4.5 py-3 text-[15px] leading-[1.6] text-[var(--ink-primary)] sm:max-w-[78%]">
               <div
                 className={`whitespace-pre-wrap break-words ${
-                  isLongUserMessage && !userExpanded
-                    ? "chat-scroll max-h-[360px] overflow-y-auto pr-1"
+                  isLongUserMessage
+                    ? userExpanded
+                      ? "pb-7 pr-2"
+                      : "chat-scroll max-h-[320px] overflow-y-auto pr-7"
                     : ""
                 }`}
               >
                 {message.content}
               </div>
+              {isLongUserMessage && !userExpanded && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-12 rounded-b-3xl bg-gradient-to-t from-[var(--surface-user-bubble)] via-[var(--surface-user-bubble)]/70 to-transparent"
+                />
+              )}
               {isLongUserMessage && (
-                <div className="mt-2 flex justify-end border-t border-[var(--border-subtle)]/60 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setUserExpanded((v) => !v)}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    aria-label={
-                      userExpanded ? "Thu gọn tin nhắn" : "Mở rộng tin nhắn"
-                    }
-                  >
-                    {userExpanded ? (
-                      <>
-                        <Minimize2 className="h-3.5 w-3.5" />
-                        <span>Thu gọn</span>
-                      </>
-                    ) : (
-                      <>
-                        <Maximize2 className="h-3.5 w-3.5" />
-                        <span>Mở rộng</span>
-                      </>
-                    )}
-                  </button>
+                <div className="absolute bottom-2.5 right-2.5 z-10">
+                  <div className="group/expand relative">
+                    <div className="pointer-events-none absolute -top-9 right-0 z-20 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/expand:opacity-100 group-focus-within/expand:opacity-100">
+                      {userExpanded ? "Thu gọn văn bản" : "Mở rộng văn bản"}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setUserExpanded((v) => !v)}
+                      aria-label={
+                        userExpanded ? "Thu gọn văn bản" : "Mở rộng văn bản"
+                      }
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)]/80 bg-[var(--surface-elevated)]/90 text-[var(--ink-secondary)] shadow-sm backdrop-blur-sm transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform duration-150 ${
+                          userExpanded ? "rotate-180" : ""
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
