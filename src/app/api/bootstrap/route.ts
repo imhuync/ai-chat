@@ -1,24 +1,25 @@
+import { cookies } from "next/headers";
 import { NextResponse, connection } from "next/server";
-import { getAuthenticatedUser } from "@/lib/auth";
+import { SESSION_COOKIE_NAME, hashSessionToken } from "@/lib/auth";
 import { getPublicServerConfigInfo } from "@/lib/server-config";
-import { getUserApiConfig, listUserConversations } from "@/lib/server-db";
+import { getBootstrapBySessionTokenHash } from "@/lib/server-db";
 
 export async function GET() {
   await connection();
   const serverConfig = getPublicServerConfigInfo();
-  const user = await getAuthenticatedUser();
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
 
-  if (!user) {
+  if (!token) {
     return NextResponse.json(
       { serverConfig, user: null, conversations: [], apiConfig: null },
       { headers: { "Cache-Control": "no-store" } },
     );
   }
 
-  const [conversations, apiConfig] = await Promise.all([
-    listUserConversations(user.id),
-    getUserApiConfig(user.id),
-  ]);
+  const { user, conversations, apiConfig } = await getBootstrapBySessionTokenHash(
+    hashSessionToken(token),
+  );
 
   return NextResponse.json(
     { serverConfig, user, conversations, apiConfig },

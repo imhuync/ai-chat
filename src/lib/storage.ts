@@ -1,11 +1,115 @@
-import type { ApiConfig, Conversation, ThemeMode } from "@/types/chat";
+import type {
+  ApiConfig,
+  AuthUser,
+  Conversation,
+  ServerConfigInfo,
+  ThemeMode,
+} from "@/types/chat";
 
 export const STORAGE_KEYS = {
   conversations: "ai-chat-conversations-v1",
   apiConfig: "ai-chat-api-config-v1",
+  accountShell: "ai-chat-account-shell-v1",
   theme: "ai-chat-theme",
   sidebarOpen: "ai-chat-sidebar-open",
 } as const;
+
+export interface AccountShellCache {
+  user: AuthUser;
+  serverConfig: ServerConfigInfo;
+  apiConfig: ApiConfig | null;
+  activeId: string | null;
+  conversationMeta: Array<{
+    id: string;
+    title: string;
+    pinned?: boolean;
+    model?: string;
+    createdAt: number;
+    updatedAt: number;
+  }>;
+  activeConversation?: Conversation | null;
+  cachedAt: number;
+}
+
+const MAX_SHELL_ACTIVE_CONV_CHARS = 250_000;
+
+export function loadAccountShellCache(): AccountShellCache | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.accountShell);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AccountShellCache>;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !parsed.user ||
+      typeof parsed.user.id !== "string" ||
+      !parsed.user.id ||
+      !Array.isArray(parsed.conversationMeta)
+    ) {
+      return null;
+    }
+    return {
+      user: parsed.user,
+      serverConfig: parsed.serverConfig ?? {
+        hasServerApiKey: false,
+        hasServerBaseUrl: false,
+        defaultModel: "",
+        providerName: "Deploy Portal",
+        baseUrlHost: null,
+      },
+      apiConfig: parsed.apiConfig ?? null,
+      activeId: typeof parsed.activeId === "string" ? parsed.activeId : null,
+      conversationMeta: parsed.conversationMeta.filter(
+        (item) =>
+          item &&
+          typeof item.id === "string" &&
+          typeof item.title === "string",
+      ),
+      activeConversation:
+        parsed.activeConversation &&
+        typeof parsed.activeConversation.id === "string" &&
+        Array.isArray(parsed.activeConversation.messages)
+          ? parsed.activeConversation
+          : null,
+      cachedAt: typeof parsed.cachedAt === "number" ? parsed.cachedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAccountShellCache(cache: AccountShellCache): void {
+  if (typeof window === "undefined") return;
+  try {
+    let activeConversation = cache.activeConversation ?? null;
+    if (activeConversation) {
+      const serialized = JSON.stringify(activeConversation);
+      if (serialized.length > MAX_SHELL_ACTIVE_CONV_CHARS) {
+        activeConversation = null;
+      }
+    }
+    const payload: AccountShellCache = {
+      ...cache,
+      activeConversation,
+    };
+    window.localStorage.setItem(
+      STORAGE_KEYS.accountShell,
+      JSON.stringify(payload),
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function clearAccountShellCache(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(STORAGE_KEYS.accountShell);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const DEFAULT_API_CONFIG: ApiConfig = {
   mode: "custom",

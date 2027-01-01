@@ -139,6 +139,27 @@ async function getReadyPgPool(): Promise<Pool> {
   return pool;
 }
 
+function isUndefinedTableError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      (err as { code?: unknown }).code === "42P01",
+  );
+}
+
+async function runPgQuery<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
+  const pool = getPgPool();
+  try {
+    return await fn(pool);
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      await ensurePgSchema(pool);
+      return await fn(pool);
+    }
+    throw err;
+  }
+}
+
 function getSqliteDbPath(): string {
   const configured = process.env.AI_CHAT_DB_PATH?.trim();
   if (configured) return configured;
@@ -241,10 +262,11 @@ function mapConversationRow(row: Record<string, unknown>): Conversation {
 
 export async function findUserByEmail(email: string): Promise<UserRow | null> {
   if (isPostgresConfigured()) {
-    const pool = await getReadyPgPool();
-    const { rows } = await pool.query(
-      "SELECT id, email, name, password_hash, created_at FROM users WHERE email = $1",
-      [email],
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        "SELECT id, email, name, password_hash, created_at FROM users WHERE email = $1",
+        [email],
+      ),
     );
     const row = rows[0] as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -327,10 +349,11 @@ export async function createSession(input: {
   const now = Date.now();
 
   if (isPostgresConfigured()) {
-    const pool = await getReadyPgPool();
-    await pool.query(
-      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4)",
-      [input.tokenHash, input.userId, input.expiresAt, now],
+    await runPgQuery((pool) =>
+      pool.query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4)",
+        [input.tokenHash, input.userId, input.expiresAt, now],
+      ),
     );
   } else {
     const db = await getSqliteDb();
@@ -348,13 +371,14 @@ export async function getUserBySessionTokenHash(
   tokenHash: string,
 ): Promise<AuthUser | null> {
   if (isPostgresConfigured()) {
-    const pool = await getReadyPgPool();
-    const { rows } = await pool.query(
-      `SELECT u.id, u.email, u.name, u.created_at, s.expires_at
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = $1`,
-      [tokenHash],
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT u.id, u.email, u.name, u.created_at, s.expires_at
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = $1`,
+        [tokenHash],
+      ),
     );
     const row = rows[0] as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -400,13 +424,14 @@ export async function listUserConversations(
   userId: string,
 ): Promise<Conversation[]> {
   if (isPostgresConfigured()) {
-    const pool = await getReadyPgPool();
-    const { rows } = await pool.query(
-      `SELECT id, title, pinned, model, messages_json, created_at, updated_at
-       FROM conversations
-       WHERE user_id = $1
-       ORDER BY updated_at DESC`,
-      [userId],
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT id, title, pinned, model, messages_json, created_at, updated_at
+         FROM conversations
+         WHERE user_id = $1
+         ORDER BY updated_at DESC`,
+        [userId],
+      ),
     );
     return rows.map((row) =>
       mapConversationRow(row as Record<string, unknown>),
@@ -601,10 +626,11 @@ export async function getUserApiConfig(
   let rawJson: string | null = null;
 
   if (isPostgresConfigured()) {
-    const pool = await getReadyPgPool();
-    const { rows } = await pool.query(
-      "SELECT api_config_json FROM user_settings WHERE user_id = $1",
-      [userId],
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        "SELECT api_config_json FROM user_settings WHERE user_id = $1",
+        [userId],
+      ),
     );
     const row = rows[0] as Record<string, unknown> | undefined;
     rawJson = row ? String(row.api_config_json) : null;
@@ -626,6 +652,73 @@ export async function getUserApiConfig(
   } catch {
     return null;
   }
+}
+
+export async function getBootstrapBySessionTokenHash(
+  tokenHash: string,
+): Promise<{
+  user: AuthUser | null;
+  apiConfig: ApiConfig | null;
+  conversations: Conversation[];
+}> {
+  if (isPostgresConfigured()) {
+    const sessionRes = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT u.id, u.email, u.name, u.created_at, s.expires_at, us.api_config_json
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         LEFT JOIN user_settings us ON us.user_id = u.id
+         WHERE s.token_hash = $1`,
+        [tokenHash],
+      ),
+    );
+    const row = sessionRes.rows[0] as Record<string, unknown> | undefined;
+    if (!row) {
+      return { user: null, apiConfig: null, conversations: [] };
+    }
+    if (Number(row.expires_at) <= Date.now()) {
+      void deleteSessionByTokenHash(tokenHash).catch(() => {});
+      return { user: null, apiConfig: null, conversations: [] };
+    }
+
+    const user = mapUserRow(row);
+    let apiConfig: ApiConfig | null = null;
+    if (row.api_config_json) {
+      try {
+        const parsed = JSON.parse(String(row.api_config_json));
+        if (parsed && typeof parsed === "object") {
+          apiConfig = parsed as ApiConfig;
+        }
+      } catch {
+        apiConfig = null;
+      }
+    }
+
+    const convRes = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT id, title, pinned, model, messages_json, created_at, updated_at
+         FROM conversations
+         WHERE user_id = $1
+         ORDER BY updated_at DESC`,
+        [user.id],
+      ),
+    );
+    const conversations = convRes.rows.map((r) =>
+      mapConversationRow(r as Record<string, unknown>),
+    );
+
+    return { user, apiConfig, conversations };
+  }
+
+  const user = await getUserBySessionTokenHash(tokenHash);
+  if (!user) {
+    return { user: null, apiConfig: null, conversations: [] };
+  }
+  const [conversations, apiConfig] = await Promise.all([
+    listUserConversations(user.id),
+    getUserApiConfig(user.id),
+  ]);
+  return { user, apiConfig, conversations };
 }
 
 export async function saveUserApiConfig(

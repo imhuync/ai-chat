@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ArrowDown, Loader2 } from "lucide-react";
 import type {
   ApiConfig,
@@ -16,12 +23,15 @@ import { PROVIDER_PRESETS } from "@/lib/presets";
 import { extractHost, parseThinkTags } from "@/lib/api-utils";
 import {
   DEFAULT_API_CONFIG,
+  clearAccountShellCache,
   createConversation,
   createId,
   exportAllConversationsJson,
   exportConversationMarkdown,
   generateTitleFromPrompt,
+  loadAccountShellCache,
   loadApiConfig,
+  saveAccountShellCache,
   saveApiConfig,
 } from "@/lib/storage";
 import {
@@ -95,6 +105,46 @@ function writeSavedActiveId(id: string | null): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+function persistAccountCache(params: {
+  user: AuthUser;
+  conversations: Conversation[];
+  apiConfig: ApiConfig | null;
+  serverConfig: ServerConfigInfo;
+  activeId: string | null;
+}): void {
+  const cachedAt = Date.now();
+  const activeConversation = params.activeId
+    ? (params.conversations.find((c) => c.id === params.activeId) ?? null)
+    : null;
+  saveAccountShellCache({
+    user: params.user,
+    serverConfig: params.serverConfig,
+    apiConfig: params.apiConfig,
+    activeId: params.activeId,
+    conversationMeta: params.conversations.map((c) => ({
+      id: c.id,
+      title: c.title,
+      pinned: c.pinned,
+      model: c.model,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+    })),
+    activeConversation,
+    cachedAt,
+  });
+  void saveAccountCacheAsync({
+    user: params.user,
+    conversations: params.conversations,
+    apiConfig: params.apiConfig,
+    serverConfig: params.serverConfig,
+    activeId: params.activeId,
+    cachedAt,
+  });
 }
 
 function resolveInitialApiConfig(
@@ -236,7 +286,62 @@ export function ChatWorkspace({
     [syncConversationToServer],
   );
 
-  // Hydrate from SSR initialBootstrap (zero extra round-trip) or fall back to cache + /api/bootstrap
+  const hydratedFromShellRef = useRef(false);
+  const fullConversationsLoadedRef = useRef(Boolean(initialUser));
+
+  // Instant Frame-1 synchronous hydration from localStorage shell cache
+  useIsomorphicLayoutEffect(() => {
+    if (initialBootstrap) return;
+    const shell = loadAccountShellCache();
+    if (!shell) return;
+
+    hydratedFromShellRef.current = true;
+    setServerConfig(shell.serverConfig);
+    setUser(shell.user);
+    userRef.current = shell.user;
+    setApiConfig(resolveInitialApiConfig(shell.apiConfig, shell.serverConfig));
+
+    const savedId = readSavedActiveId() || shell.activeId;
+    const resolvedActiveId =
+      savedId && shell.conversationMeta.some((c) => c.id === savedId)
+        ? savedId
+        : (shell.conversationMeta[0]?.id ?? null);
+
+    setActiveId(resolvedActiveId);
+    activeIdRef.current = resolvedActiveId;
+
+    const shellConversations: Conversation[] = shell.conversationMeta.map(
+      (meta) => {
+        if (
+          shell.activeConversation &&
+          shell.activeConversation.id === meta.id
+        ) {
+          return shell.activeConversation;
+        }
+        return {
+          ...meta,
+          messages: [],
+        };
+      },
+    );
+    setConversations(shellConversations);
+    conversationsRef.current = shellConversations;
+
+    const hasActiveMessages =
+      shell.conversationMeta.length === 0 ||
+      Boolean(
+        shell.activeConversation &&
+          shell.activeConversation.id === resolvedActiveId,
+      );
+    if (hasActiveMessages) {
+      setHydrated(true);
+      if (resolvedActiveId) {
+        setScrollTrigger((n) => n + 1);
+      }
+    }
+  }, [initialBootstrap]);
+
+  // Hydrate full conversations from IndexedDB, then silently revalidate via /api/bootstrap
   useEffect(() => {
     let active = true;
 
@@ -303,21 +408,21 @@ export function ChatWorkspace({
           initialBootstrap.apiConfig,
           initialBootstrap.serverConfig,
         );
-        void saveAccountCacheAsync({
+        persistAccountCache({
           user: initialBootstrap.user,
           conversations: initialBootstrap.conversations,
           apiConfig: initialBootstrap.apiConfig ?? resolvedConfig,
           serverConfig: initialBootstrap.serverConfig,
           activeId: nextActiveId,
-          cachedAt: Date.now(),
         });
+        fullConversationsLoadedRef.current = true;
         setHydrated(true);
         return () => {
           active = false;
         };
       }
 
-      // Guest mode verified by server: clear stale account cache & load guest data locally
+      clearAccountShellCache();
       void clearAccountCacheAsync();
       void loadGuestState(initialBootstrap.serverConfig).finally(() => {
         if (active) setHydrated(true);
@@ -327,20 +432,22 @@ export function ChatWorkspace({
       };
     }
 
-    // Fallback path when initialBootstrap is absent
+    // Static shell path: read full IndexedDB cache + revalidate /api/bootstrap in parallel
     let bootstrapDone = false;
-    let hydratedFromCache = false;
+    let hydratedFromCache = hydratedFromShellRef.current;
 
     void loadAccountCacheAsync().then((snapshot) => {
       if (!active || bootstrapDone || !snapshot) return;
       hydratedFromCache = true;
+      fullConversationsLoadedRef.current = true;
       setServerConfig(snapshot.serverConfig);
       setUser(snapshot.user);
       userRef.current = snapshot.user;
       setConversations(snapshot.conversations);
+      conversationsRef.current = snapshot.conversations;
       const nextActiveId = pickActiveId(
         snapshot.conversations,
-        readSavedActiveId() || snapshot.activeId,
+        activeIdRef.current || readSavedActiveId() || snapshot.activeId,
       );
       setActiveId(nextActiveId);
       activeIdRef.current = nextActiveId;
@@ -348,7 +455,9 @@ export function ChatWorkspace({
         resolveInitialApiConfig(snapshot.apiConfig, snapshot.serverConfig),
       );
       setHydrated(true);
-      setScrollTrigger((n) => n + 1);
+      if (nextActiveId) {
+        setScrollTrigger((n) => n + 1);
+      }
     });
 
     fetch("/api/bootstrap", { cache: "no-store" })
@@ -386,19 +495,39 @@ export function ChatWorkspace({
             Boolean(abortControllerRef.current) ||
             syncTimersRef.current.size > 0;
 
+          const prevActiveId = activeIdRef.current;
+          const prevActiveCount = prevActiveId
+            ? (conversationsRef.current.find((c) => c.id === prevActiveId)
+                ?.messages.length ?? 0)
+            : 0;
+
           const effectiveConversations = hasLocalEdits
             ? conversationsRef.current
             : accountConversations;
 
+          let nextActiveId = prevActiveId;
           if (!hasLocalEdits) {
             setConversations(accountConversations);
-            const nextActiveId = pickActiveId(
+            conversationsRef.current = accountConversations;
+            fullConversationsLoadedRef.current = true;
+            nextActiveId = pickActiveId(
               accountConversations,
-              activeIdRef.current || readSavedActiveId(),
+              prevActiveId || readSavedActiveId(),
             );
             setActiveId(nextActiveId);
             activeIdRef.current = nextActiveId;
-            setScrollTrigger((n) => n + 1);
+
+            const nextActiveCount = nextActiveId
+              ? (accountConversations.find((c) => c.id === nextActiveId)
+                  ?.messages.length ?? 0)
+              : 0;
+            // Only snap-scroll if active chat changed or grew from shell placeholder
+            if (
+              nextActiveId !== prevActiveId ||
+              nextActiveCount !== prevActiveCount
+            ) {
+              setScrollTrigger((n) => n + 1);
+            }
           }
 
           const nextApiConfig = resolveInitialApiConfig(
@@ -409,21 +538,22 @@ export function ChatWorkspace({
             setApiConfig(nextApiConfig);
           }
 
-          void saveAccountCacheAsync({
+          persistAccountCache({
             user: loggedInUser,
             conversations: effectiveConversations,
             apiConfig: payload?.apiConfig ?? nextApiConfig,
             serverConfig: resolvedServer,
-            activeId: activeIdRef.current,
-            cachedAt: Date.now(),
+            activeId: nextActiveId,
           });
           return;
         }
 
         if (payload) {
+          clearAccountShellCache();
           void clearAccountCacheAsync();
           setUser(null);
           userRef.current = null;
+          fullConversationsLoadedRef.current = false;
         }
 
         await loadGuestState(resolvedServer);
@@ -437,18 +567,17 @@ export function ChatWorkspace({
     };
   }, [initialBootstrap]);
 
-  // Persist signed-in account cache to IndexedDB for instant reloads
+  // Persist signed-in account cache (localStorage shell + full IndexedDB)
   useEffect(() => {
-    if (!hydrated || !user) return;
+    if (!hydrated || !user || !fullConversationsLoadedRef.current) return;
     const delay = streamingMessageId ? 250 : 150;
     const timer = window.setTimeout(() => {
-      void saveAccountCacheAsync({
+      persistAccountCache({
         user,
         conversations,
         apiConfig,
         serverConfig,
         activeId,
-        cachedAt: Date.now(),
       });
     }, delay);
     return () => window.clearTimeout(timer);
@@ -659,26 +788,42 @@ export function ChatWorkspace({
           : await fetchAccountData();
 
       setConversations(accountData.conversations);
-      setActiveId(
+      conversationsRef.current = accountData.conversations;
+      fullConversationsLoadedRef.current = true;
+      const nextActiveId =
         accountData.conversations.length > 0
           ? accountData.conversations[0].id
-          : null,
-      );
+          : null;
+      setActiveId(nextActiveId);
+      activeIdRef.current = nextActiveId;
 
+      let resolvedConfig: ApiConfig;
       if (accountData.apiConfig) {
-        setApiConfig(accountData.apiConfig);
+        resolvedConfig = accountData.apiConfig;
+        setApiConfig(resolvedConfig);
       } else if (importGuest && guestConfig.baseUrl.trim()) {
-        setApiConfig(guestConfig);
-        void saveAccountApiConfig(guestConfig);
+        resolvedConfig = guestConfig;
+        setApiConfig(resolvedConfig);
+        void saveAccountApiConfig(resolvedConfig);
       } else if (serverConfig.hasServerBaseUrl) {
-        setApiConfig({
+        resolvedConfig = {
           ...DEFAULT_API_CONFIG,
           mode: "server",
           model: serverConfig.defaultModel || "",
-        });
+        };
+        setApiConfig(resolvedConfig);
       } else {
-        setApiConfig(DEFAULT_API_CONFIG);
+        resolvedConfig = DEFAULT_API_CONFIG;
+        setApiConfig(resolvedConfig);
       }
+
+      persistAccountCache({
+        user: loggedInUser,
+        conversations: accountData.conversations,
+        apiConfig: accountData.apiConfig ?? resolvedConfig,
+        serverConfig,
+        activeId: nextActiveId,
+      });
     },
     [apiConfig, cancelAllSyncTimers, saveAccountApiConfig, serverConfig, stopStreaming],
   );
@@ -693,6 +838,8 @@ export function ChatWorkspace({
     }
     userRef.current = null;
     setUser(null);
+    fullConversationsLoadedRef.current = false;
+    clearAccountShellCache();
     void clearAccountCacheAsync();
     setFetchedModels([]);
     setModelsError(null);
@@ -1315,6 +1462,7 @@ export function ChatWorkspace({
         user={user}
         onOpenAuth={(mode) => setAuthModalMode(mode)}
         onLogout={() => void handleLogout()}
+        hydrated={hydrated}
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col bg-[var(--surface-main)]">

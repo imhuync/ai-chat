@@ -102,6 +102,7 @@ export function Sidebar({
   user,
   onOpenAuth,
   onLogout,
+  hydrated = true,
 }: {
   open: boolean;
   mobileOpen: boolean;
@@ -123,6 +124,7 @@ export function Sidebar({
   user: AuthUser | null;
   onOpenAuth: (mode: "login" | "register") => void;
   onLogout: () => void;
+  hydrated?: boolean;
 }) {
   const { theme, setTheme } = useTheme();
   const [search, setSearch] = useState("");
@@ -261,7 +263,14 @@ export function Sidebar({
         aria-label="Lịch sử cuộc trò chuyện"
         className="chat-scroll flex-1 overflow-y-auto px-2 pb-3"
       >
-        {groups.length === 0 ? (
+        {!hydrated && groups.length === 0 ? (
+          <div className="space-y-2 px-2.5 py-2" aria-hidden="true">
+            <div className="h-3 w-16 animate-pulse rounded bg-[var(--surface-hover)]" />
+            <div className="h-7 w-full animate-pulse rounded-lg bg-[var(--surface-hover)]/75" />
+            <div className="h-7 w-5/6 animate-pulse rounded-lg bg-[var(--surface-hover)]/65" />
+            <div className="h-7 w-4/5 animate-pulse rounded-lg bg-[var(--surface-hover)]/50" />
+          </div>
+        ) : groups.length === 0 ? (
           <div className="px-3 py-8 text-center">
             <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
               {search.trim()
@@ -418,7 +427,18 @@ export function Sidebar({
 
       {/* Footer: Unified Account & Theme */}
       <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] p-2.5">
-        {user ? (
+        {!hydrated && !user ? (
+          <div
+            className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-2.5"
+            aria-hidden="true"
+          >
+            <div className="h-8 w-8 shrink-0 animate-pulse rounded-full bg-[var(--surface-hover)]" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="h-3 w-20 animate-pulse rounded bg-[var(--surface-hover)]" />
+              <div className="h-2.5 w-28 animate-pulse rounded bg-[var(--surface-hover)]/70" />
+            </div>
+          </div>
+        ) : user ? (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-2.5 py-2">
             <button
               type="button"
