@@ -868,7 +868,7 @@ async function generatePptxBuffer(
 ): Promise<Buffer> {
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_WIDE";
-  pptx.author = "PineChat";
+  pptx.author = "PaiChat";
   pptx.title = fallbackTitle || "Trình chiếu";
 
   const slides = parseSlides(content, fallbackTitle);
