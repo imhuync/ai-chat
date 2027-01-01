@@ -429,7 +429,7 @@ export function SideQuestionPanel({
         </div>
 
         {sideMessages.length === 0 ? (
-          <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+          <p className="!mt-2.5 text-center text-xs text-[var(--ink-muted)]">
             Hỏi thêm về đoạn đã chọn mà không làm gián đoạn luồng chat chính.
           </p>
         ) : (
