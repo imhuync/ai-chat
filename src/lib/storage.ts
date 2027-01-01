@@ -150,6 +150,17 @@ export function saveTheme(theme: ThemeMode): void {
   }
 }
 
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function exportConversationMarkdown(conv: Conversation): void {
   const lines: string[] = [
     `# ${conv.title}`,
@@ -194,27 +205,20 @@ export function exportConversationMarkdown(conv: Conversation): void {
   const blob = new Blob([lines.join("\n")], {
     type: "text/markdown;charset=utf-8",
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
   const safeName = conv.title
     .toLowerCase()
     .replace(/[^a-z0-9\u00C0-\u024F\u1E00-\u1EFF]+/gi, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
-  a.href = url;
-  a.download = `${safeName || "cuoc-tro-chuyen"}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, `${safeName || "cuoc-tro-chuyen"}.md`);
 }
 
 export function exportAllConversationsJson(conversations: Conversation[]): void {
   const blob = new Blob([JSON.stringify(conversations, null, 2)], {
     type: "application/json;charset=utf-8",
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `ai-chat-history-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(
+    blob,
+    `ai-chat-history-${new Date().toISOString().slice(0, 10)}.json`,
+  );
 }
