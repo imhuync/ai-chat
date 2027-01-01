@@ -1,19 +1,16 @@
 "use client";
 
-import type { ReactNode } from "react";
 import { ArrowRight, PlugZap } from "lucide-react";
 
 export function WelcomeScreen({
   isConfigured,
   onOpenSettings,
-  composer,
 }: {
   isConfigured: boolean;
   onOpenSettings: () => void;
-  composer?: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center px-3.5 pb-14 pt-6 sm:px-4">
+    <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-3 pb-6 sm:px-4">
       <h1 className="text-center text-2xl font-medium tracking-tight text-[var(--ink-primary)] sm:text-[28px]">
         Hôm nay bạn dự định làm gì?
       </h1>
@@ -41,8 +38,6 @@ export function WelcomeScreen({
           </button>
         </div>
       )}
-
-      {composer && <div className="mt-6 w-full">{composer}</div>}
     </div>
   );
 }

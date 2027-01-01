@@ -146,7 +146,6 @@ export function ChatComposer({
   onRefreshModels,
   reasoningEffort = "default",
   onChangeReasoningEffort,
-  centered = false,
 }: {
   isStreaming: boolean;
   onSend: (text: string, attachments: MessageAttachment[]) => void;
@@ -164,7 +163,6 @@ export function ChatComposer({
   onRefreshModels?: () => void;
   reasoningEffort?: ReasoningEffort;
   onChangeReasoningEffort?: (next: ReasoningEffort) => void;
-  centered?: boolean;
 }) {
   const [value, setValue] = useState("");
   const [effortMenuOpen, setEffortMenuOpen] = useState(false);
@@ -469,13 +467,7 @@ export function ChatComposer({
     !isParsing;
 
   return (
-    <div
-      className={
-        centered
-          ? "w-full shrink-0"
-          : "mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 pt-2 sm:px-4"
-      }
-    >
+    <div className="relative z-10 mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 pt-2 sm:px-4">
       <div
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}

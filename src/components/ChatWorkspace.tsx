@@ -2318,32 +2318,6 @@ export function ChatWorkspace({
 
   const isEmptyChat = hydrated && messages.length === 0;
 
-  const renderComposer = (centered: boolean) => (
-    <ChatComposer
-      centered={centered}
-      isStreaming={isStreaming}
-      onSend={handleSend}
-      onStop={stopStreaming}
-      focusTrigger={focusTrigger}
-      externalDraft={composerDraft}
-      currentModel={currentModel}
-      fetchedModels={fetchedModels}
-      modelsLoading={modelsLoading}
-      onSelectModel={handleSelectModel}
-      onRefreshModels={() => void handleRefreshModels()}
-      reasoningEffort={apiConfig.reasoningEffort ?? "default"}
-      onChangeReasoningEffort={(next) => {
-        setApiConfig((prev) => {
-          const updated = { ...prev, reasoningEffort: next };
-          if (userRef.current) {
-            void saveAccountApiConfig(updated);
-          }
-          return updated;
-        });
-      }}
-    />
-  );
-
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--surface-main)]">
       <Sidebar
@@ -2446,78 +2420,124 @@ export function ChatWorkspace({
               />
             )}
 
-            {/* Scrollable chat canvas */}
-            <div
-              ref={scrollContainerRef}
-              onScroll={handleScroll}
-              className="chat-scroll flex flex-1 flex-col overflow-y-auto"
-            >
-              {!hydrated ? (
-                <div className="flex flex-1 items-center justify-center">
-                  <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-muted)]" />
-                </div>
-              ) : isEmptyChat ? (
-                <WelcomeScreen
-                  isConfigured={isConfigured}
-                  onOpenSettings={() => setSettingsOpen(true)}
-                  composer={renderComposer(true)}
-                />
-              ) : (
-                <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
-                  {messages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      data-message-id={msg.id}
-                      className="scroll-mt-4"
-                    >
-                      <MessageItem
-                        message={msg}
-                        isStreaming={msg.id === streamingMessageId}
-                        onRegenerate={
-                          msg.role === "assistant" && !isStreaming
-                            ? () => handleRegenerate(msg.id)
-                            : undefined
-                        }
-                        onFork={
-                          msg.role === "assistant" && !isStreaming
-                            ? () => handleForkFromMessage(msg.id)
-                            : undefined
-                        }
-                        onEditUserMessage={
-                          msg.role === "user" && !isStreaming
-                            ? handleEditUserMessage
-                            : undefined
-                        }
-                        onUndoToMessage={
-                          msg.role === "user" && !isStreaming
-                            ? handleUndoToMessage
-                            : undefined
-                        }
-                        onOpenSettings={() => setSettingsOpen(true)}
-                      />
-                    </div>
-                  ))}
-                  <div className="h-2" />
-                </div>
-              )}
-            </div>
-
-            {/* Scroll-to-bottom floating action button */}
-            {showScrollBottom && messages.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  isNearBottomRef.current = true;
-                  scrollToBottom("smooth");
-                }}
-                aria-label="Cuộn xuống cuối"
-                className="absolute bottom-[112px] left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            {/* Chat canvas + sliding composer */}
+            <div className="relative flex min-h-0 flex-1 flex-col [container-type:size]">
+              {/* Scrollable chat canvas */}
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleScroll}
+                className="chat-scroll flex flex-1 flex-col overflow-y-auto"
               >
-                <ArrowDown className="h-4 w-4" />
-              </button>
-            )}
+                {!hydrated ? (
+                  <div className="flex flex-1 items-center justify-center">
+                    <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-muted)]" />
+                  </div>
+                ) : messages.length > 0 ? (
+                  <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
+                    {messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        data-message-id={msg.id}
+                        className="scroll-mt-4"
+                      >
+                        <MessageItem
+                          message={msg}
+                          isStreaming={msg.id === streamingMessageId}
+                          onRegenerate={
+                            msg.role === "assistant" && !isStreaming
+                              ? () => handleRegenerate(msg.id)
+                              : undefined
+                          }
+                          onFork={
+                            msg.role === "assistant" && !isStreaming
+                              ? () => handleForkFromMessage(msg.id)
+                              : undefined
+                          }
+                          onEditUserMessage={
+                            msg.role === "user" && !isStreaming
+                              ? handleEditUserMessage
+                              : undefined
+                          }
+                          onUndoToMessage={
+                            msg.role === "user" && !isStreaming
+                              ? handleUndoToMessage
+                              : undefined
+                          }
+                          onOpenSettings={() => setSettingsOpen(true)}
+                        />
+                      </div>
+                    ))}
+                    <div className="h-2" />
+                  </div>
+                ) : null}
+              </div>
 
-            {!isEmptyChat && renderComposer(false)}
+              {/* Scroll-to-bottom floating action button */}
+              {showScrollBottom && messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    isNearBottomRef.current = true;
+                    scrollToBottom("smooth");
+                  }}
+                  aria-label="Cuộn xuống cuối"
+                  className="absolute bottom-[112px] left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </button>
+              )}
+
+              {/* Persistent sliding composer: centered on empty chat, docked at bottom otherwise */}
+              <div
+                className={`relative z-10 w-full shrink-0 will-change-transform ${
+                  hydrated
+                    ? "transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                    : ""
+                } ${
+                  isEmptyChat
+                    ? "[transform:translateY(min(0px,calc(-50cqh+50%)))]"
+                    : "translate-y-0"
+                }`}
+              >
+                {/* Welcome heading anchored right above composer, fades smoothly */}
+                <div
+                  aria-hidden={!isEmptyChat}
+                  className={`absolute inset-x-0 bottom-full z-0 transition-opacity duration-200 motion-reduce:transition-none ${
+                    isEmptyChat
+                      ? "pointer-events-auto opacity-100"
+                      : "pointer-events-none opacity-0"
+                  }`}
+                >
+                  <WelcomeScreen
+                    isConfigured={isConfigured}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                  />
+                </div>
+
+                <ChatComposer
+                  isStreaming={isStreaming}
+                  onSend={handleSend}
+                  onStop={stopStreaming}
+                  focusTrigger={focusTrigger}
+                  externalDraft={composerDraft}
+                  currentModel={currentModel}
+                  fetchedModels={fetchedModels}
+                  modelsLoading={modelsLoading}
+                  onSelectModel={handleSelectModel}
+                  onRefreshModels={() => void handleRefreshModels()}
+                  reasoningEffort={apiConfig.reasoningEffort ?? "default"}
+                  onChangeReasoningEffort={(next) => {
+                    setApiConfig((prev) => {
+                      const updated = { ...prev, reasoningEffort: next };
+                      if (userRef.current) {
+                        void saveAccountApiConfig(updated);
+                      }
+                      return updated;
+                    });
+                  }}
+                />
+              </div>
+            </div>
           </>
         )}
       </main>
