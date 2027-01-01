@@ -47,6 +47,86 @@ function formatCompactModelName(modelId: string): string {
   const parts = trimmed.split("/");
   return parts[parts.length - 1] || trimmed;
 }
+
+function formatInlineQuotePreview(text: string): string {
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= 24) return singleLine;
+  return `${singleLine.slice(0, 24).trimEnd()}...`;
+}
+
+function createQuoteTokenElement(fullText: string): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.contentEditable = "false";
+  span.dataset.quoteToken = "true";
+  span.dataset.quoteText = fullText;
+  span.title = fullText;
+  span.className =
+    "inline-flex items-baseline gap-1 align-baseline font-medium text-sky-500 dark:text-sky-400 select-none cursor-default";
+
+  const quoteMark = document.createElement("span");
+  quoteMark.setAttribute("aria-hidden", "true");
+  quoteMark.className = "font-serif text-[16px] leading-none";
+  quoteMark.textContent = "\u201C";
+
+  const label = document.createElement("span");
+  label.textContent = formatInlineQuotePreview(fullText);
+
+  span.appendChild(quoteMark);
+  span.appendChild(label);
+  return span;
+}
+
+function serializeEditorContent(root: HTMLElement): string {
+  const out: string[] = [];
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      out.push(node.nodeValue ?? "");
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+    const el = node as HTMLElement;
+    if (el.tagName === "BR") {
+      out.push("\n");
+      return;
+    }
+    if (el.dataset.quoteToken === "true") {
+      const q = el.dataset.quoteText ?? "";
+      if (!q.includes("\n") && q.length <= 120) {
+        out.push(`\u201C${q}\u201D`);
+      } else {
+        const quoted = q
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n");
+        out.push(`\n${quoted}\n`);
+      }
+      return;
+    }
+
+    const isBlock = el.tagName === "DIV" || el.tagName === "P";
+    if (isBlock && el !== root && out.length > 0 && !out[out.length - 1].endsWith("\n")) {
+      out.push("\n");
+    }
+    for (const child of Array.from(el.childNodes)) {
+      walk(child);
+    }
+  };
+
+  walk(root);
+  return out.join("").replace(/\u00a0/g, " ").trim();
+}
+
+function moveCaretToEnd(el: HTMLElement) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
 import { createId } from "@/lib/storage";
 import { formatFileSize } from "@/lib/api-utils";
 import { AttachmentIcon } from "./AttachmentIcon";
@@ -168,8 +248,7 @@ export function ChatComposer({
   onChangeReasoningEffort?: (next: ReasoningEffort) => void;
   compact?: boolean;
 }) {
-  const [value, setValue] = useState("");
-  const [quotes, setQuotes] = useState<Array<{ id: string; text: string }>>([]);
+  const [hasContent, setHasContent] = useState(false);
   const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const [popoverView, setPopoverView] = useState<"effort" | "models">("effort");
   const effortMenuRef = useRef<HTMLDivElement>(null);
@@ -179,19 +258,34 @@ export function ChatComposer({
   >([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const lastRangeRef = useRef<Range | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const resizeTextarea = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 138)}px`;
+  const saveSelectionRange = useCallback(() => {
+    const el = editorRef.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (el.contains(range.commonAncestorContainer)) {
+      lastRangeRef.current = range.cloneRange();
+    }
   }, []);
 
-  useEffect(() => {
-    resizeTextarea();
-  }, [value, resizeTextarea]);
+  const syncEditorState = useCallback(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const hasQuote = Boolean(el.querySelector('[data-quote-token="true"]'));
+    const text = (el.textContent ?? "").replace(/\u00a0/g, " ").trim();
+    if (!hasQuote && !text) {
+      if (el.innerHTML !== "") {
+        el.innerHTML = "";
+      }
+      setHasContent(false);
+      return;
+    }
+    setHasContent(true);
+  }, []);
 
   useEffect(() => {
     if (!effortMenuOpen) return;
@@ -216,38 +310,95 @@ export function ChatComposer({
 
   useEffect(() => {
     if (focusTrigger && focusTrigger > 0) {
-      textareaRef.current?.focus();
+      const el = editorRef.current;
+      if (el) {
+        el.focus();
+        moveCaretToEnd(el);
+        saveSelectionRange();
+      }
     }
-  }, [focusTrigger]);
+  }, [focusTrigger, saveSelectionRange]);
 
   useEffect(() => {
     if (!incomingQuote) return;
     const cleaned = incomingQuote.text.trim();
     if (!cleaned) return;
-    setQuotes((prev) => {
-      if (prev.length > 0 && prev[prev.length - 1].text === cleaned) {
-        return prev;
+    const el = editorRef.current;
+    if (!el) return;
+
+    const token = createQuoteTokenElement(cleaned);
+    const trailingSpace = document.createTextNode(" ");
+
+    const sel = window.getSelection();
+    let range: Range | null = null;
+    if (
+      lastRangeRef.current &&
+      el.contains(lastRangeRef.current.commonAncestorContainer)
+    ) {
+      range = lastRangeRef.current.cloneRange();
+    }
+
+    el.focus();
+    if (range) {
+      range.deleteContents();
+      const prevNode = range.startContainer;
+      if (
+        prevNode.nodeType === Node.TEXT_NODE &&
+        range.startOffset > 0 &&
+        !/\s/.test((prevNode.nodeValue ?? "")[range.startOffset - 1] ?? "")
+      ) {
+        range.insertNode(document.createTextNode(" "));
+        range.collapse(false);
       }
-      return [...prev, { id: createId(), text: cleaned }];
-    });
-    window.requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-    });
-  }, [incomingQuote]);
+      range.insertNode(trailingSpace);
+      range.insertNode(token);
+      range.setStartAfter(trailingSpace);
+      range.collapse(true);
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      lastRangeRef.current = range.cloneRange();
+    } else {
+      const lastText = el.lastChild;
+      if (
+        lastText &&
+        lastText.nodeType === Node.TEXT_NODE &&
+        !/\s$/.test(lastText.nodeValue ?? "")
+      ) {
+        el.appendChild(document.createTextNode(" "));
+      } else if (
+        lastText &&
+        lastText.nodeType === Node.ELEMENT_NODE &&
+        (lastText as HTMLElement).dataset.quoteToken === "true"
+      ) {
+        el.appendChild(document.createTextNode(" "));
+      }
+      el.appendChild(token);
+      el.appendChild(trailingSpace);
+      const afterRange = document.createRange();
+      afterRange.setStartAfter(trailingSpace);
+      afterRange.collapse(true);
+      sel?.removeAllRanges();
+      sel?.addRange(afterRange);
+      lastRangeRef.current = afterRange.cloneRange();
+    }
+
+    syncEditorState();
+  }, [incomingQuote, syncEditorState]);
 
   useEffect(() => {
     if (!externalDraft) return;
-    setValue(externalDraft.text);
     setAttachments(externalDraft.attachments ?? []);
     setErrorMsg(null);
     window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
+      const el = editorRef.current;
       if (!el) return;
+      el.textContent = externalDraft.text;
       el.focus();
-      const len = el.value.length;
-      el.setSelectionRange(len, len);
+      moveCaretToEnd(el);
+      saveSelectionRange();
+      syncEditorState();
     });
-  }, [externalDraft]);
+  }, [externalDraft, saveSelectionRange, syncEditorState]);
 
   const parseDocumentOnServer = useCallback(async (file: File) => {
     const tempId = createId();
@@ -436,45 +587,54 @@ export function ChatComposer({
 
   const handleSubmit = () => {
     if (isStreaming || isParsing) return;
-    const trimmed = value.trim();
-    if (!trimmed && attachments.length === 0 && quotes.length === 0) return;
-    const quoteBlock = quotes
-      .map((q) =>
-        q.text
-          .split("\n")
-          .map((line) => `> ${line}`)
-          .join("\n"),
-      )
-      .join("\n\n");
-    const finalMessage = quoteBlock
-      ? trimmed
-        ? `${quoteBlock}\n\n${trimmed}`
-        : quoteBlock
-      : trimmed;
+    const el = editorRef.current;
+    const finalMessage = el ? serializeEditorContent(el) : "";
+    if (!finalMessage && attachments.length === 0) return;
     onSend(finalMessage, attachments);
-    setValue("");
-    setQuotes([]);
+    if (el) {
+      el.innerHTML = "";
+    }
+    lastRangeRef.current = null;
+    setHasContent(false);
     setAttachments([]);
     setErrorMsg(null);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
   };
 
-  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+  const handlePaste = (e: ClipboardEvent<HTMLDivElement>) => {
     const items = e.clipboardData?.items;
-    if (!items) return;
-    const files: File[] = [];
-    for (const item of Array.from(items)) {
-      if (item.kind === "file") {
-        const f = item.getAsFile();
-        if (f) files.push(f);
+    if (items) {
+      const files: File[] = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === "file") {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        void processFiles(files);
+        return;
       }
     }
-    if (files.length > 0) {
-      e.preventDefault();
-      void processFiles(files);
+    e.preventDefault();
+    const plain = e.clipboardData?.getData("text/plain") ?? "";
+    if (!plain) return;
+    const inserted = document.execCommand?.("insertText", false, plain);
+    if (!inserted) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(plain);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
     }
+    syncEditorState();
+    saveSelectionRange();
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -496,9 +656,7 @@ export function ChatComposer({
   };
 
   const canSend =
-    (value.trim().length > 0 || attachments.length > 0 || quotes.length > 0) &&
-    !isStreaming &&
-    !isParsing;
+    (hasContent || attachments.length > 0) && !isStreaming && !isParsing;
 
   return (
     <div
@@ -584,59 +742,43 @@ export function ChatComposer({
           </div>
         )}
 
-        {/* Inline Quote chips */}
-        {quotes.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-4 pt-3">
-            {quotes.map((q) => {
-              const preview = q.text.replace(/\s+/g, " ").trim();
-              return (
-                <div
-                  key={q.id}
-                  title={q.text}
-                  className="inline-flex max-w-[230px] items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-0.5 text-[13px] leading-snug sm:max-w-[260px]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="shrink-0 font-serif text-base leading-none text-sky-500 dark:text-sky-400"
-                  >
-                    &ldquo;
-                  </span>
-                  <span className="min-w-0 truncate font-medium text-sky-600 dark:text-sky-400">
-                    {preview}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setQuotes((prev) => prev.filter((item) => item.id !== q.id))
-                    }
-                    aria-label="Xóa trích dẫn"
-                    className="ml-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-sky-600/70 transition-colors hover:bg-sky-500/15 hover:text-sky-700 dark:text-sky-300/70 dark:hover:text-sky-200"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Top row: full-width textarea */}
-        <div className="px-4 pb-0.5 pt-2.5">
-          <textarea
-            ref={textareaRef}
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
+        {/* Top row: full-width inline editor (supports inline quote tokens) */}
+        <div className="relative px-4 pb-0.5 pt-2.5">
+          {!hasContent && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-4 top-2.5 select-none text-[15px] leading-[1.5] text-[var(--ink-muted)]"
+            >
+              Hỏi bất cứ điều gì…
+            </span>
+          )}
+          <div
+            ref={editorRef}
+            contentEditable
+            suppressContentEditableWarning
+            role="textbox"
+            aria-multiline="true"
+            aria-label="Nội dung tin nhắn"
+            onInput={() => {
+              syncEditorState();
+              saveSelectionRange();
+            }}
+            onKeyUp={saveSelectionRange}
+            onMouseUp={saveSelectionRange}
+            onBlur={saveSelectionRange}
             onPaste={handlePaste}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
                 e.preventDefault();
                 handleSubmit();
               }
             }}
-            rows={1}
-            placeholder="Hỏi bất cứ điều gì…"
-            aria-label="Nội dung tin nhắn"
-            className="chat-scroll block max-h-[138px] min-h-[23px] w-full resize-none bg-transparent text-[15px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none"
+            className="chat-scroll block max-h-[138px] min-h-[23px] w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent text-[15px] leading-[1.5] text-[var(--ink-primary)] focus:outline-none focus-visible:outline-none"
           />
         </div>
 
