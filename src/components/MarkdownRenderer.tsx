@@ -1,11 +1,63 @@
 "use client";
 
-import { memo, useCallback, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import { Check, Copy, Download, Maximize2, Minimize2 } from "lucide-react";
 import { extensionForCodeLanguage } from "@/lib/file-blocks";
+
+function normalizeInlineMathSegment(segment: string): string {
+  // Split around inline code spans so code examples stay untouched
+  const parts = segment.split(/(`[^`\n]*`)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      let out = part;
+      // Convert \( ... \) -> $...$
+      out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_m, inner: string) => {
+        const trimmed = inner.trim();
+        return trimmed ? `$${trimmed}$` : _m;
+      });
+      // Convert \[ ... \] -> display math block
+      out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => {
+        const trimmed = inner.trim();
+        return trimmed ? `\n$$\n${trimmed}\n$$\n` : _m;
+      });
+      return out;
+    })
+    .join("");
+}
+
+function normalizeMathDelimiters(markdown: string): string {
+  if (!markdown || (!markdown.includes("$") && !markdown.includes("\\[") && !markdown.includes("\\("))) {
+    return markdown;
+  }
+
+  // Split by fenced code blocks (``` or ~~~) so code blocks are never altered
+  const segments = markdown.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  return segments
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+
+      // Convert standalone \[ ... \] / \( ... \) outside code spans
+      let out = normalizeInlineMathSegment(seg);
+
+      // Expand single-line $$...$$ blocks so remark-math renders them as display math
+      out = out.replace(
+        /^([ \t]*)\$\$([^\n$]+?)\$\$[ \t]*$/gm,
+        (_m, indent: string, expr: string) => {
+          const trimmed = expr.trim();
+          return trimmed ? `${indent}$$\n${indent}${trimmed}\n${indent}$$` : _m;
+        },
+      );
+
+      return out;
+    })
+    .join("");
+}
 
 function extractText(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") {
@@ -151,11 +203,16 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 }: {
   content: string;
 }) {
+  const normalizedContent = useMemo(
+    () => normalizeMathDelimiters(content),
+    [content],
+  );
+
   return (
     <div className="chat-markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex, rehypeHighlight]}
         components={{
           pre({ children }) {
             const child = Array.isArray(children) ? children[0] : children;
@@ -237,7 +294,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           },
         }}
       >
-        {content}
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   );
