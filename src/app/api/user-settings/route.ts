@@ -58,6 +58,14 @@ export async function PUT(req: Request) {
       raw.maxTokens > 0
         ? Math.round(raw.maxTokens)
         : undefined,
+    reasoningEffort:
+      raw.reasoningEffort === "none" ||
+      raw.reasoningEffort === "low" ||
+      raw.reasoningEffort === "medium" ||
+      raw.reasoningEffort === "high" ||
+      raw.reasoningEffort === "default"
+        ? raw.reasoningEffort
+        : undefined,
     customHeaders: Array.isArray(raw.customHeaders)
       ? raw.customHeaders
           .filter(

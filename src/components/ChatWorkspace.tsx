@@ -1343,6 +1343,11 @@ export function ChatWorkspace({
           model: modelToUse,
           temperature: apiConfig.temperature,
           maxTokens: apiConfig.maxTokens,
+          reasoningEffort:
+            apiConfig.reasoningEffort &&
+            apiConfig.reasoningEffort !== "default"
+              ? apiConfig.reasoningEffort
+              : undefined,
           systemPrompt: apiConfig.systemPrompt,
           apiConfig,
         });
@@ -1363,6 +1368,11 @@ export function ChatWorkspace({
                   model: modelToUse,
                   temperature: apiConfig.temperature,
                   maxTokens: apiConfig.maxTokens,
+                  reasoningEffort:
+                    apiConfig.reasoningEffort &&
+                    apiConfig.reasoningEffort !== "default"
+                      ? apiConfig.reasoningEffort
+                      : undefined,
                   systemPrompt: apiConfig.systemPrompt,
                   apiConfig,
                 }
@@ -1400,6 +1410,11 @@ export function ChatWorkspace({
                   model: modelToUse,
                   temperature: apiConfig.temperature,
                   maxTokens: apiConfig.maxTokens,
+                  reasoningEffort:
+                    apiConfig.reasoningEffort &&
+                    apiConfig.reasoningEffort !== "default"
+                      ? apiConfig.reasoningEffort
+                      : undefined,
                   systemPrompt: apiConfig.systemPrompt,
                   apiConfig,
                 }),
@@ -2480,6 +2495,21 @@ export function ChatWorkspace({
               onStop={stopStreaming}
               focusTrigger={focusTrigger}
               externalDraft={composerDraft}
+              currentModel={currentModel}
+              fetchedModels={fetchedModels}
+              modelsLoading={modelsLoading}
+              onSelectModel={handleSelectModel}
+              onRefreshModels={() => void handleRefreshModels()}
+              reasoningEffort={apiConfig.reasoningEffort ?? "default"}
+              onChangeReasoningEffort={(next) => {
+                setApiConfig((prev) => {
+                  const updated = { ...prev, reasoningEffort: next };
+                  if (userRef.current) {
+                    void saveAccountApiConfig(updated);
+                  }
+                  return updated;
+                });
+              }}
             />
           </>
         )}

@@ -212,6 +212,14 @@ export function loadApiConfig(): ApiConfig | null {
         parsed.maxTokens > 0
           ? Math.round(parsed.maxTokens)
           : undefined,
+      reasoningEffort:
+        parsed.reasoningEffort === "none" ||
+        parsed.reasoningEffort === "low" ||
+        parsed.reasoningEffort === "medium" ||
+        parsed.reasoningEffort === "high" ||
+        parsed.reasoningEffort === "default"
+          ? parsed.reasoningEffort
+          : undefined,
       customHeaders: Array.isArray(parsed.customHeaders)
         ? parsed.customHeaders
             .filter(

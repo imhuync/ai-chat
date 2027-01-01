@@ -8,9 +8,45 @@ import {
   type ClipboardEvent,
   type DragEvent,
 } from "react";
-import { ArrowUp, Loader2, Paperclip, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Square,
+  X,
+} from "lucide-react";
 import { upload } from "@vercel/blob/client";
-import type { MessageAttachment } from "@/types/chat";
+import type {
+  MessageAttachment,
+  ModelInfo,
+  ReasoningEffort,
+} from "@/types/chat";
+
+const EFFORT_SLIDER_STOPS: Array<{
+  value: Exclude<ReasoningEffort, "default">;
+  label: string;
+}> = [
+  { value: "none", label: "Tắt" },
+  { value: "low", label: "Thấp" },
+  { value: "medium", label: "Vừa" },
+  { value: "high", label: "Cao" },
+];
+
+function getEffortDisplayLabel(effort: ReasoningEffort): string {
+  if (effort === "default") return "Mặc định";
+  return EFFORT_SLIDER_STOPS.find((s) => s.value === effort)?.label || "Mặc định";
+}
+
+function formatCompactModelName(modelId: string): string {
+  const trimmed = modelId.trim();
+  if (!trimmed) return "";
+  const parts = trimmed.split("/");
+  return parts[parts.length - 1] || trimmed;
+}
 import { createId } from "@/lib/storage";
 import { formatFileSize } from "@/lib/api-utils";
 import { AttachmentIcon } from "./AttachmentIcon";
@@ -103,6 +139,13 @@ export function ChatComposer({
   onStop,
   focusTrigger,
   externalDraft,
+  currentModel = "",
+  fetchedModels = [],
+  modelsLoading = false,
+  onSelectModel,
+  onRefreshModels,
+  reasoningEffort = "default",
+  onChangeReasoningEffort,
 }: {
   isStreaming: boolean;
   onSend: (text: string, attachments: MessageAttachment[]) => void;
@@ -113,8 +156,18 @@ export function ChatComposer({
     text: string;
     attachments?: MessageAttachment[];
   } | null;
+  currentModel?: string;
+  fetchedModels?: ModelInfo[];
+  modelsLoading?: boolean;
+  onSelectModel?: (model: string) => void;
+  onRefreshModels?: () => void;
+  reasoningEffort?: ReasoningEffort;
+  onChangeReasoningEffort?: (next: ReasoningEffort) => void;
 }) {
   const [value, setValue] = useState("");
+  const [effortMenuOpen, setEffortMenuOpen] = useState(false);
+  const [popoverView, setPopoverView] = useState<"effort" | "models">("effort");
+  const effortMenuRef = useRef<HTMLDivElement>(null);
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
   const [parsingFiles, setParsingFiles] = useState<
     Array<{ id: string; name: string }>
@@ -134,6 +187,27 @@ export function ChatComposer({
   useEffect(() => {
     resizeTextarea();
   }, [value, resizeTextarea]);
+
+  useEffect(() => {
+    if (!effortMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        effortMenuRef.current &&
+        !effortMenuRef.current.contains(e.target as Node)
+      ) {
+        setEffortMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setEffortMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [effortMenuOpen]);
 
   useEffect(() => {
     if (focusTrigger && focusTrigger > 0) {
@@ -398,15 +472,15 @@ export function ChatComposer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`rounded-3xl border bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] transition-all ${
+        className={`rounded-[26px] border bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] transition-all ${
           isDragging
             ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-2 ring-[var(--accent)]/20"
-            : "border-[var(--border-subtle)] focus-within:border-[var(--accent)]/60 focus-within:ring-2 focus-within:ring-[var(--accent)]/15"
+            : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)]"
         }`}
       >
         {/* Attachment & parsing previews */}
         {(attachments.length > 0 || parsingFiles.length > 0) && (
-          <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+          <div className="flex flex-wrap gap-2 px-4 pt-3">
             {attachments.map((att) => (
               <div
                 key={att.id}
@@ -470,31 +544,8 @@ export function ChatComposer({
           </div>
         )}
 
-        {/* Input row */}
-        <div className="flex items-end gap-2 px-3 py-2.5 sm:px-3.5">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ACCEPTED_TYPES}
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files) {
-                void processFiles(e.target.files);
-                e.target.value = "";
-              }
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            aria-label="Đính kèm ảnh, PDF, Word, Excel, PowerPoint, mã nguồn hoặc âm thanh"
-            title="Đính kèm ảnh, PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), mã nguồn hoặc âm thanh (.mp3/.wav)"
-            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <Paperclip className="h-4 w-4" />
-          </button>
-
+        {/* Top row: full-width textarea */}
+        <div className="px-4 pb-1 pt-3.5">
           <textarea
             ref={textareaRef}
             value={value}
@@ -509,31 +560,316 @@ export function ChatComposer({
             rows={1}
             placeholder="Hỏi bất cứ điều gì…"
             aria-label="Nội dung tin nhắn"
-            className="chat-scroll max-h-[200px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none"
+            className="chat-scroll max-h-[200px] min-h-[38px] w-full resize-none bg-transparent text-[15px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none"
+          />
+        </div>
+
+        {/* Bottom row: Codex-style toolbar */}
+        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept={ACCEPTED_TYPES}
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files) {
+                void processFiles(e.target.files);
+                e.target.value = "";
+              }
+            }}
           />
 
-          {isStreaming ? (
+          {/* Left: Attach button */}
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={onStop}
-              aria-label="Dừng tạo phản hồi"
-              title="Dừng tạo phản hồi"
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--surface-main)] transition-opacity hover:opacity-90"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Đính kèm ảnh, PDF, Word, Excel, PowerPoint, mã nguồn hoặc âm thanh"
+              title="Đính kèm tệp"
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
-              <Square className="h-3.5 w-3.5 fill-current" />
+              <Plus className="h-4.5 w-4.5 stroke-[1.9]" />
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleSubmit}
-              disabled={!canSend}
-              aria-label="Gửi tin nhắn"
-              title={isParsing ? "Đang xử lý tệp đính kèm…" : "Gửi tin nhắn"}
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-hover)] disabled:text-[var(--ink-muted)]"
-            >
-              <ArrowUp className="h-4 w-4 stroke-[2.25]" />
-            </button>
-          )}
+          </div>
+
+          {/* Right: Combined Model + Thinking Effort pill & Send button */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {(onChangeReasoningEffort || onSelectModel) && (() => {
+              const compactModel = formatCompactModelName(currentModel);
+              const effortLabel = getEffortDisplayLabel(reasoningEffort);
+              const isDefault = reasoningEffort === "default";
+              const sliderIndex = isDefault
+                ? 2
+                : Math.max(
+                    0,
+                    EFFORT_SLIDER_STOPS.findIndex(
+                      (s) => s.value === reasoningEffort,
+                    ),
+                  );
+              const ratio = sliderIndex / 3;
+              const thumbLeft = `calc(16px + (100% - 32px) * ${ratio})`;
+              const fillWidth = `calc(32px + (100% - 32px) * ${ratio})`;
+
+              return (
+                <div ref={effortMenuRef} className="relative min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPopoverView("effort");
+                      setEffortMenuOpen((v) => !v);
+                    }}
+                    aria-haspopup="menu"
+                    aria-expanded={effortMenuOpen}
+                    aria-label="Chọn mô hình và mức độ suy nghĩ"
+                    title={
+                      currentModel
+                        ? `${currentModel} · ${effortLabel}`
+                        : "Chọn mô hình và mức độ suy nghĩ"
+                    }
+                    className={`inline-flex max-w-[230px] cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-colors sm:max-w-[280px] ${
+                      effortMenuOpen
+                        ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                        : "hover:bg-[var(--surface-hover)]/80"
+                    }`}
+                  >
+                    <span className="truncate font-medium text-[var(--ink-primary)]">
+                      {compactModel || "Chọn model"}
+                    </span>
+                    <span className="shrink-0 text-[var(--ink-muted)]">
+                      {effortLabel}
+                    </span>
+                  </button>
+
+                  {effortMenuOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Chọn mức độ suy nghĩ và mô hình"
+                      className="absolute bottom-full right-0 z-30 mb-2.5 w-64 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5 shadow-[var(--shadow-popover)]"
+                    >
+                      {popoverView === "effort" ? (
+                        <div>
+                          <div className="text-center text-sm font-semibold text-[#0a84ff] dark:text-[#4ea8ff]">
+                            {effortLabel}
+                          </div>
+
+                          <div className="mt-0.5 flex justify-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onSelectModel) {
+                                  setPopoverView("models");
+                                  if (
+                                    fetchedModels.length === 0 &&
+                                    onRefreshModels
+                                  ) {
+                                    onRefreshModels();
+                                  }
+                                }
+                              }}
+                              disabled={!onSelectModel}
+                              title={currentModel || undefined}
+                              className="inline-flex max-w-full cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:hover:bg-transparent"
+                            >
+                              <span className="truncate">
+                                {compactModel || "Chọn mô hình"}
+                              </span>
+                              {onSelectModel && (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                              )}
+                            </button>
+                          </div>
+
+                          {onChangeReasoningEffort && (
+                            <div className="mt-3.5">
+                              <div className="relative flex h-8 w-full items-center rounded-full bg-[var(--surface-hover)]">
+                                {/* Filled track */}
+                                <div
+                                  style={{ width: fillWidth }}
+                                  className={`pointer-events-none absolute inset-y-0 left-0 rounded-full transition-[width,background-color] duration-150 ${
+                                    isDefault
+                                      ? "bg-[#0a84ff]/35"
+                                      : "bg-[#0a84ff]"
+                                  }`}
+                                />
+                                {/* 4 stop dots */}
+                                {EFFORT_SLIDER_STOPS.map((stop, idx) => {
+                                  const dotRatio = idx / 3;
+                                  const activeDot = idx <= sliderIndex;
+                                  return (
+                                    <span
+                                      key={stop.value}
+                                      aria-hidden="true"
+                                      style={{
+                                        left: `calc(16px + (100% - 32px) * ${dotRatio})`,
+                                      }}
+                                      className={`pointer-events-none absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
+                                        activeDot
+                                          ? "bg-white/45"
+                                          : "bg-[var(--ink-muted)]/40"
+                                      }`}
+                                    />
+                                  );
+                                })}
+                                {/* White circular thumb */}
+                                <span
+                                  aria-hidden="true"
+                                  style={{ left: thumbLeft }}
+                                  className="pointer-events-none absolute top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-md ring-1 ring-black/10 transition-[left] duration-150"
+                                />
+                                {/* Accessible range input overlay */}
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={3}
+                                  step={1}
+                                  value={sliderIndex}
+                                  aria-label="Thanh trượt mức độ suy nghĩ"
+                                  aria-valuetext={effortLabel}
+                                  onChange={(e) => {
+                                    const nextIdx = Number(e.target.value);
+                                    const stop = EFFORT_SLIDER_STOPS[nextIdx];
+                                    if (stop) {
+                                      onChangeReasoningEffort(stop.value);
+                                    }
+                                  }}
+                                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                />
+                              </div>
+
+                              <div className="mt-2 flex items-center justify-between px-1 text-[10px] text-[var(--ink-muted)]">
+                                {EFFORT_SLIDER_STOPS.map((stop) => (
+                                  <button
+                                    key={stop.value}
+                                    type="button"
+                                    onClick={() =>
+                                      onChangeReasoningEffort(stop.value)
+                                    }
+                                    className={`cursor-pointer transition-colors hover:text-[var(--ink-primary)] ${
+                                      reasoningEffort === stop.value
+                                        ? "font-semibold text-[#0a84ff] dark:text-[#4ea8ff]"
+                                        : ""
+                                    }`}
+                                  >
+                                    {stop.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {!isDefault && (
+                                <div className="mt-2 flex justify-center border-t border-[var(--border-subtle)]/70 pt-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onChangeReasoningEffort("default")
+                                    }
+                                    className="cursor-pointer text-[11px] font-medium text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                                  >
+                                    Đặt lại mặc định
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <div className="mb-2 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPopoverView("effort")}
+                              className="inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                            >
+                              <ChevronLeft className="h-3.5 w-3.5" />
+                              <span>Quay lại</span>
+                            </button>
+                            {onRefreshModels && (
+                              <button
+                                type="button"
+                                onClick={onRefreshModels}
+                                disabled={modelsLoading}
+                                aria-label="Tải lại danh sách model"
+                                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                              >
+                                <RefreshCw
+                                  className={`h-3.5 w-3.5 ${
+                                    modelsLoading ? "animate-spin" : ""
+                                  }`}
+                                />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="chat-scroll max-h-52 space-y-0.5 overflow-y-auto">
+                            {modelsLoading && fetchedModels.length === 0 ? (
+                              <div className="flex items-center justify-center py-6 text-xs text-[var(--ink-muted)]">
+                                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                                Đang tải…
+                              </div>
+                            ) : fetchedModels.length === 0 ? (
+                              <p className="py-5 text-center text-xs text-[var(--ink-muted)]">
+                                Chưa có danh sách model.
+                              </p>
+                            ) : (
+                              fetchedModels.map((m) => {
+                                const selected = m.id === currentModel;
+                                return (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectModel?.(m.id);
+                                      setPopoverView("effort");
+                                    }}
+                                    title={m.id}
+                                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                                      selected
+                                        ? "bg-[var(--surface-hover)] font-medium text-[var(--ink-primary)]"
+                                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]"
+                                    }`}
+                                  >
+                                    <span className="truncate font-mono text-[11px]">
+                                      {formatCompactModelName(m.id)}
+                                    </span>
+                                    {selected && (
+                                      <Check className="h-3.5 w-3.5 shrink-0 text-[#0a84ff] dark:text-[#4ea8ff]" />
+                                    )}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={onStop}
+                aria-label="Dừng tạo phản hồi"
+                title="Dừng tạo phản hồi"
+                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--surface-main)] transition-opacity hover:opacity-90"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!canSend}
+                aria-label="Gửi tin nhắn"
+                title={isParsing ? "Đang xử lý tệp đính kèm…" : "Gửi tin nhắn"}
+                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#0a84ff] text-white transition-colors hover:bg-[#0070e0] disabled:cursor-not-allowed disabled:bg-[var(--surface-hover)] disabled:text-[var(--ink-muted)]"
+              >
+                <ArrowUp className="h-4 w-4 stroke-[2.25]" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

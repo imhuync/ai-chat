@@ -30,6 +30,7 @@ interface ChatRequestBody {
   model?: string;
   temperature?: number;
   maxTokens?: number;
+  reasoningEffort?: "none" | "low" | "medium" | "high";
   systemPrompt?: string;
   apiConfig?: IncomingApiConfig;
 }
@@ -411,6 +412,12 @@ export async function POST(req: Request) {
     body.maxTokens > 0
   ) {
     payload.max_tokens = Math.round(body.maxTokens);
+  }
+  if (
+    body.reasoningEffort &&
+    ["none", "low", "medium", "high"].includes(body.reasoningEffort)
+  ) {
+    payload.reasoning_effort = body.reasoningEffort;
   }
 
   let upstream: Response;

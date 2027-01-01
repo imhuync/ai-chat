@@ -1,4 +1,5 @@
 export type ThemeMode = "light" | "dark" | "system";
+export type ReasoningEffort = "default" | "none" | "low" | "medium" | "high";
 
 export interface AuthUser {
   id: string;
@@ -65,6 +66,7 @@ export interface ApiConfig {
   systemPrompt: string;
   temperature: number;
   maxTokens?: number;
+  reasoningEffort?: ReasoningEffort;
   customHeaders: CustomHeaderEntry[];
 }
 
