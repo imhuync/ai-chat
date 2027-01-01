@@ -425,6 +425,7 @@ export function LibraryView({
                               <span>
                                 {doc.source === "generated" ? "AI tạo" : "Đính kèm"}
                               </span>
+                              {doc.summary && <span>{doc.summary}</span>}
                               {sizeLabel && <span>{sizeLabel}</span>}
                               <span className="truncate max-w-[180px] sm:max-w-[260px]">
                                 · {doc.conversationTitle}

@@ -10,6 +10,7 @@ export interface LibraryDocumentItem {
   source: "generated" | "attachment";
   name: string;
   title?: string;
+  summary?: string;
   extension: string;
   dataUrl?: string;
   content?: string;
@@ -98,7 +99,7 @@ export function extractLibraryItems(conversations: Conversation[]): LibraryData 
               id: `att-doc-${conv.id}-${msg.id}-${att.id}`,
               source: "attachment",
               name: att.name || "Tệp đính kèm",
-              title: att.summary,
+              summary: att.summary,
               extension: getFileExtension(att.name || ""),
               dataUrl: att.dataUrl,
               content: att.textContent,
