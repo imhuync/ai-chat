@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { resolveChatEndpoint } from "@/lib/api-utils";
 import {
+  createParallelChatResponse,
+  decideAutoParallel,
+  mightNeedParallelGeneration,
+} from "@/lib/parallel-chat";
+import {
   extractUpstreamErrorMessage,
   resolveUpstreamCredentials,
   type IncomingApiConfig,
@@ -222,6 +227,25 @@ export async function POST(req: Request) {
   }
 
   const endpoint = resolveChatEndpoint(creds.baseUrl);
+
+  // Hybrid auto-parallel router: fast keyword pre-filter -> lightweight LLM decision
+  const latestUserMsg = [...rawMessages]
+    .reverse()
+    .find((m) => m && m.role === "user" && typeof m.content === "string");
+  const latestUserText = latestUserMsg?.content?.trim() || "";
+  if (mightNeedParallelGeneration(latestUserText)) {
+    const shouldParallel = await decideAutoParallel({
+      endpoint,
+      headers: creds.headers,
+      model,
+      latestUserText,
+      signal: req.signal,
+    });
+    if (shouldParallel) {
+      return createParallelChatResponse(req, body);
+    }
+  }
+
   const payload: Record<string, unknown> = {
     model,
     messages: formatMessagesForOpenAI(rawMessages, body.systemPrompt),

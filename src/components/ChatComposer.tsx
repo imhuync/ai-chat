@@ -8,7 +8,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
 } from "react";
-import { ArrowUp, Layers, Loader2, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Loader2, Paperclip, Square, X } from "lucide-react";
 import type { MessageAttachment } from "@/types/chat";
 import { createId } from "@/lib/storage";
 import { formatFileSize } from "@/lib/api-utils";
@@ -88,11 +88,7 @@ export function ChatComposer({
   externalDraft,
 }: {
   isStreaming: boolean;
-  onSend: (
-    text: string,
-    attachments: MessageAttachment[],
-    options?: { parallel?: boolean },
-  ) => void;
+  onSend: (text: string, attachments: MessageAttachment[]) => void;
   onStop: () => void;
   focusTrigger?: number;
   externalDraft?: {
@@ -102,7 +98,6 @@ export function ChatComposer({
   } | null;
 }) {
   const [value, setValue] = useState("");
-  const [parallelMode, setParallelMode] = useState(false);
   const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
   const [parsingFiles, setParsingFiles] = useState<
     Array<{ id: string; name: string }>
@@ -299,7 +294,7 @@ export function ChatComposer({
     if (isStreaming || isParsing) return;
     const trimmed = value.trim();
     if (!trimmed && attachments.length === 0) return;
-    onSend(trimmed, attachments, { parallel: parallelMode });
+    onSend(trimmed, attachments);
     setValue("");
     setAttachments([]);
     setErrorMsg(null);
@@ -450,22 +445,6 @@ export function ChatComposer({
             <Paperclip className="h-4 w-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setParallelMode((prev) => !prev)}
-            aria-pressed={parallelMode}
-            aria-label="Chế độ chia task song song"
-            title="Chế độ chia task song song: AI tự chia nhiều tệp, viết đồng thời và đóng gói thành .zip"
-            className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors ${
-              parallelMode
-                ? "border-[var(--accent)]/40 bg-[var(--accent)]/12 text-[var(--accent)]"
-                : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Song song</span>
-          </button>
-
           <textarea
             ref={textareaRef}
             value={value}
@@ -478,11 +457,7 @@ export function ChatComposer({
               }
             }}
             rows={1}
-            placeholder={
-              parallelMode
-                ? "Mô tả gói tệp / dự án cần AI chia task tạo song song (.zip)…"
-                : "Hỏi bất cứ điều gì…"
-            }
+            placeholder="Hỏi bất cứ điều gì…"
             aria-label="Nội dung tin nhắn"
             className="chat-scroll max-h-[200px] min-h-[36px] flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none"
           />

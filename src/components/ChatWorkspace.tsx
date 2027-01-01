@@ -975,7 +975,6 @@ export function ChatWorkspace({
       assistantId: string,
       modelToUse: string,
       shouldAutoTitle = false,
-      parallelMode = false,
     ) => {
       stopStreaming();
       const controller = new AbortController();
@@ -990,8 +989,7 @@ export function ChatWorkspace({
       let latestTasks: ChatTaskStep[] | undefined;
 
       try {
-        const endpoint = parallelMode ? "/api/chat-parallel" : "/api/chat";
-        const res = await fetch(endpoint, {
+        const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1204,11 +1202,7 @@ export function ChatWorkspace({
   );
 
   const handleSend = useCallback(
-    (
-      text: string,
-      attachments: MessageAttachment[],
-      options?: { parallel?: boolean },
-    ) => {
+    (text: string, attachments: MessageAttachment[]) => {
       const now = Date.now();
       const userMessage: ChatMessage = {
         id: createId(),
@@ -1292,7 +1286,6 @@ export function ChatWorkspace({
         assistantMessage.id,
         currentModel,
         shouldAutoTitle,
-        Boolean(options?.parallel),
       );
     },
     [
