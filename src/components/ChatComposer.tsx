@@ -147,6 +147,7 @@ export function ChatComposer({
   onRefreshModels,
   reasoningEffort = "default",
   onChangeReasoningEffort,
+  compact = false,
 }: {
   isStreaming: boolean;
   onSend: (text: string, attachments: MessageAttachment[]) => void;
@@ -165,6 +166,7 @@ export function ChatComposer({
   onRefreshModels?: () => void;
   reasoningEffort?: ReasoningEffort;
   onChangeReasoningEffort?: (next: ReasoningEffort) => void;
+  compact?: boolean;
 }) {
   const [value, setValue] = useState("");
   const [quotes, setQuotes] = useState<Array<{ id: string; text: string }>>([]);
@@ -499,7 +501,13 @@ export function ChatComposer({
     !isParsing;
 
   return (
-    <div className="relative z-10 mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 pt-2 sm:px-4">
+    <div
+      className={
+        compact
+          ? "relative z-10 w-full shrink-0 px-3 pb-3 pt-2"
+          : "relative z-10 mx-auto w-full max-w-3xl shrink-0 px-3 pb-3 pt-2 sm:px-4"
+      }
+    >
       <div
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -578,14 +586,14 @@ export function ChatComposer({
 
         {/* Inline Quote chips */}
         {quotes.length > 0 && (
-          <div className="space-y-1 px-4 pt-3">
+          <div className="flex flex-wrap gap-1.5 px-4 pt-3">
             {quotes.map((q) => {
               const preview = q.text.replace(/\s+/g, " ").trim();
               return (
                 <div
                   key={q.id}
                   title={q.text}
-                  className="group/quote flex items-center gap-1.5 text-[13px] leading-snug"
+                  className="inline-flex max-w-[230px] items-center gap-1 rounded-lg bg-sky-500/10 px-2 py-0.5 text-[13px] leading-snug sm:max-w-[260px]"
                 >
                   <span
                     aria-hidden="true"
@@ -593,7 +601,7 @@ export function ChatComposer({
                   >
                     &ldquo;
                   </span>
-                  <span className="min-w-0 truncate text-sky-600 dark:text-sky-400">
+                  <span className="min-w-0 truncate font-medium text-sky-600 dark:text-sky-400">
                     {preview}
                   </span>
                   <button
@@ -602,7 +610,7 @@ export function ChatComposer({
                       setQuotes((prev) => prev.filter((item) => item.id !== q.id))
                     }
                     aria-label="Xóa trích dẫn"
-                    className="ml-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="ml-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-sky-600/70 transition-colors hover:bg-sky-500/15 hover:text-sky-700 dark:text-sky-300/70 dark:hover:text-sky-200"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -914,10 +922,12 @@ export function ChatComposer({
         </p>
       )}
 
-      <p className="mt-2 text-center text-[11px] text-[var(--ink-muted)]">
-        AI có thể mắc sai sót. Hãy kiểm tra các thông tin quan trọng.
-        <span className="hidden sm:inline"> · Enter gửi, Shift+Enter xuống dòng.</span>
-      </p>
+      {!compact && (
+        <p className="mt-2 text-center text-[11px] text-[var(--ink-muted)]">
+          AI có thể mắc sai sót. Hãy kiểm tra các thông tin quan trọng.
+          <span className="hidden sm:inline"> · Enter gửi, Shift+Enter xuống dòng.</span>
+        </p>
+      )}
     </div>
   );
 }

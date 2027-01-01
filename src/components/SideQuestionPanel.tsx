@@ -1,10 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, ChevronUp, Square, X } from "lucide-react";
-import type { ApiConfig, ChatMessage } from "@/types/chat";
-import { formatShortModelName, parseThinkTags } from "@/lib/api-utils";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
+import type {
+  ApiConfig,
+  ChatMessage,
+  MessageAttachment,
+  ModelInfo,
+  ReasoningEffort,
+} from "@/types/chat";
+import { parseThinkTags } from "@/lib/api-utils";
 import { createId } from "@/lib/storage";
+import { ChatComposer } from "./ChatComposer";
 import { MessageItem } from "./MessageItem";
 
 function sanitizeOutgoing(m: ChatMessage) {
@@ -23,6 +30,9 @@ export function SideQuestionPanel({
   quotedText,
   parentMessages,
   currentModel,
+  fetchedModels,
+  modelsLoading,
+  onRefreshModels,
   apiConfig,
   onClose,
   onOpenSettings,
@@ -31,18 +41,29 @@ export function SideQuestionPanel({
   quotedText: string;
   parentMessages: ChatMessage[];
   currentModel: string;
+  fetchedModels: ModelInfo[];
+  modelsLoading: boolean;
+  onRefreshModels: () => void;
   apiConfig: ApiConfig;
   onClose: () => void;
   onOpenSettings?: () => void;
 }) {
   const [sideMessages, setSideMessages] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [quoteExpanded, setQuoteExpanded] = useState(false);
+  const [sideModel, setSideModel] = useState(currentModel);
+  const [sideEffort, setSideEffort] = useState<ReasoningEffort>(
+    apiConfig.reasoningEffort ?? "default",
+  );
+  const [sideDraft, setSideDraft] = useState<{
+    id: number;
+    text: string;
+    attachments?: MessageAttachment[];
+  } | null>(null);
+  const [sideFocusTrigger, setSideFocusTrigger] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const sideMessagesRef = useRef<ChatMessage[]>([]);
 
   useEffect(() => {
@@ -60,12 +81,13 @@ export function SideQuestionPanel({
   useEffect(() => {
     stopStream();
     setSideMessages([]);
-    setDraft("");
     setQuoteExpanded(false);
-    const raf = window.requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-    });
-    return () => window.cancelAnimationFrame(raf);
+    setSideModel(currentModel);
+    setSideEffort(apiConfig.reasoningEffort ?? "default");
+    setSideDraft(null);
+    setSideFocusTrigger((n) => n + 1);
+    // Reset only when a new side question session is opened
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionKey, stopStream]);
 
   useEffect(() => {
@@ -80,13 +102,6 @@ export function SideQuestionPanel({
     el.scrollTop = el.scrollHeight;
   }, [sideMessages]);
 
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-  }, [draft]);
-
   const isStreaming = streamingId !== null;
   const isLongQuote = quotedText.length > 200 || quotedText.split("\n").length > 4;
 
@@ -99,200 +114,246 @@ export function SideQuestionPanel({
     [],
   );
 
-  const handleSend = useCallback(async () => {
-    const trimmed = draft.trim();
-    if (!trimmed || isStreaming) return;
+  const streamSideReply = useCallback(
+    async (historyUpToUser: ChatMessage[], assistantId: string) => {
+      setStreamingId(assistantId);
 
-    const userMsg: ChatMessage = {
-      id: createId(),
-      role: "user",
-      content: trimmed,
-      createdAt: Date.now(),
-    };
-    const assistantId = createId();
-    const placeholder: ChatMessage = {
-      id: assistantId,
-      role: "assistant",
-      content: "",
-      model: currentModel,
-      createdAt: Date.now(),
-    };
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const startedAt = Date.now();
 
-    const previousSide = sideMessagesRef.current;
-    setSideMessages((prev) => [...prev, userMsg, placeholder]);
-    setDraft("");
-    setStreamingId(assistantId);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
+      const outgoingMessages = [
+        ...parentMessages.filter(
+          (m) => !m.error && (m.content || m.attachments?.length),
+        ),
+        ...historyUpToUser.filter(
+          (m) => !m.error && (m.content || m.attachments?.length),
+        ),
+      ].map(sanitizeOutgoing);
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const startedAt = Date.now();
-
-    const outgoingMessages = [
-      ...parentMessages.filter(
-        (m) => !m.error && (m.content || m.attachments?.length),
-      ),
-      ...previousSide.filter(
-        (m) => !m.error && (m.content || m.attachments?.length),
-      ),
-      userMsg,
-    ].map(sanitizeOutgoing);
-
-    const sideInstruction = [
-      apiConfig.systemPrompt?.trim(),
-      `Người dùng đang mở một câu hỏi phụ (Side Question) tách khỏi luồng chính, tập trung vào đoạn được trích dẫn dưới đây. Hãy trả lời ngắn gọn, trực diện và bám sát ngữ cảnh đoạn trích:\n"""\n${quotedText}\n"""`,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-
-    let rawContent = "";
-    let sseReasoning = "";
-
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: outgoingMessages,
-          model: currentModel,
-          temperature: apiConfig.temperature,
-          maxTokens: apiConfig.maxTokens,
-          reasoningEffort:
-            apiConfig.reasoningEffort &&
-            apiConfig.reasoningEffort !== "default"
-              ? apiConfig.reasoningEffort
-              : undefined,
-          systemPrompt: sideInstruction,
-          apiConfig,
-        }),
-        signal: controller.signal,
-      });
-
-      if (!res.ok) {
-        let message = `Lỗi HTTP ${res.status} từ máy chủ.`;
-        try {
-          const errJson = (await res.json()) as { error?: string };
-          if (errJson?.error) message = errJson.error;
-        } catch {
-          // Keep generic message
-        }
-        updateAssistant(assistantId, (msg) => ({
-          ...msg,
-          error: message,
-          latencyMs: Date.now() - startedAt,
-        }));
-        return;
-      }
-
-      if (!res.body) {
-        updateAssistant(assistantId, (msg) => ({
-          ...msg,
-          error: "Không nhận được luồng dữ liệu từ API.",
-          latencyMs: Date.now() - startedAt,
-        }));
-        return;
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let streamError: string | null = null;
-
-      const applyDelta = () => {
-        const parsed = parseThinkTags(rawContent);
-        const combinedReasoning = [sseReasoning.trim(), parsed.reasoning]
-          .filter(Boolean)
-          .join("\n\n");
-        updateAssistant(assistantId, (msg) => ({
-          ...msg,
-          content: parsed.content,
-          reasoning: combinedReasoning || undefined,
-        }));
-      };
-
-      const handleLine = (rawLine: string) => {
-        const line = rawLine.trim();
-        if (!line.startsWith("data:")) return;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr || dataStr === "[DONE]") return;
-        try {
-          const delta = JSON.parse(dataStr) as {
-            content?: string;
-            reasoning?: string;
-            error?: string;
-          };
-          if (delta.error) {
-            streamError = delta.error;
-            return;
-          }
-          if (typeof delta.reasoning === "string") {
-            sseReasoning += delta.reasoning;
-          }
-          if (typeof delta.content === "string") {
-            rawContent += delta.content;
-          }
-          applyDelta();
-        } catch {
-          // Ignore malformed chunks
-        }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) handleLine(line);
-      }
-
-      if (buffer.trim()) handleLine(buffer);
-
-      const finalParsed = parseThinkTags(rawContent);
-      const finalReasoning = [sseReasoning.trim(), finalParsed.reasoning]
+      const sideInstruction = [
+        apiConfig.systemPrompt?.trim(),
+        `Người dùng đang mở một câu hỏi phụ (Side Question) tách khỏi luồng chính, tập trung vào đoạn được trích dẫn dưới đây. Hãy trả lời ngắn gọn, trực diện và bám sát ngữ cảnh đoạn trích:\n"""\n${quotedText}\n"""`,
+      ]
         .filter(Boolean)
         .join("\n\n");
 
-      updateAssistant(assistantId, (msg) => ({
-        ...msg,
-        content: finalParsed.content,
-        reasoning: finalReasoning || undefined,
-        error: streamError ?? msg.error,
-        latencyMs: Date.now() - startedAt,
-      }));
-    } catch (err) {
-      if ((err as { name?: string })?.name === "AbortError") {
+      let rawContent = "";
+      let sseReasoning = "";
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: outgoingMessages,
+            model: sideModel,
+            temperature: apiConfig.temperature,
+            maxTokens: apiConfig.maxTokens,
+            reasoningEffort: sideEffort !== "default" ? sideEffort : undefined,
+            systemPrompt: sideInstruction,
+            apiConfig,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          let message = `Lỗi HTTP ${res.status} từ máy chủ.`;
+          try {
+            const errJson = (await res.json()) as { error?: string };
+            if (errJson?.error) message = errJson.error;
+          } catch {
+            // Keep generic message
+          }
+          updateAssistant(assistantId, (msg) => ({
+            ...msg,
+            error: message,
+            latencyMs: Date.now() - startedAt,
+          }));
+          return;
+        }
+
+        if (!res.body) {
+          updateAssistant(assistantId, (msg) => ({
+            ...msg,
+            error: "Không nhận được luồng dữ liệu từ API.",
+            latencyMs: Date.now() - startedAt,
+          }));
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let streamError: string | null = null;
+
+        const applyDelta = () => {
+          const parsed = parseThinkTags(rawContent);
+          const combinedReasoning = [sseReasoning.trim(), parsed.reasoning]
+            .filter(Boolean)
+            .join("\n\n");
+          updateAssistant(assistantId, (msg) => ({
+            ...msg,
+            content: parsed.content,
+            reasoning: combinedReasoning || undefined,
+          }));
+        };
+
+        const handleLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) return;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === "[DONE]") return;
+          try {
+            const delta = JSON.parse(dataStr) as {
+              content?: string;
+              reasoning?: string;
+              error?: string;
+            };
+            if (delta.error) {
+              streamError = delta.error;
+              return;
+            }
+            if (typeof delta.reasoning === "string") {
+              sseReasoning += delta.reasoning;
+            }
+            if (typeof delta.content === "string") {
+              rawContent += delta.content;
+            }
+            applyDelta();
+          } catch {
+            // Ignore malformed chunks
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) handleLine(line);
+        }
+
+        if (buffer.trim()) handleLine(buffer);
+
+        const finalParsed = parseThinkTags(rawContent);
+        const finalReasoning = [sseReasoning.trim(), finalParsed.reasoning]
+          .filter(Boolean)
+          .join("\n\n");
+
         updateAssistant(assistantId, (msg) => ({
           ...msg,
+          content: finalParsed.content,
+          reasoning: finalReasoning || undefined,
+          error: streamError ?? msg.error,
           latencyMs: Date.now() - startedAt,
         }));
-      } else {
-        updateAssistant(assistantId, (msg) => ({
-          ...msg,
-          error:
-            err instanceof Error
-              ? err.message
-              : "Không thể gửi câu hỏi phụ. Vui lòng thử lại.",
-          latencyMs: Date.now() - startedAt,
-        }));
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          updateAssistant(assistantId, (msg) => ({
+            ...msg,
+            latencyMs: Date.now() - startedAt,
+          }));
+        } else {
+          updateAssistant(assistantId, (msg) => ({
+            ...msg,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Không thể gửi câu hỏi phụ. Vui lòng thử lại.",
+            latencyMs: Date.now() - startedAt,
+          }));
+        }
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setStreamingId((prev) => (prev === assistantId ? null : prev));
       }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-      setStreamingId((prev) => (prev === assistantId ? null : prev));
-    }
-  }, [
-    apiConfig,
-    currentModel,
-    draft,
-    isStreaming,
-    parentMessages,
-    quotedText,
-    updateAssistant,
-  ]);
+    },
+    [
+      apiConfig,
+      parentMessages,
+      quotedText,
+      sideEffort,
+      sideModel,
+      updateAssistant,
+    ],
+  );
+
+  const handleSend = useCallback(
+    (text: string, attachments: MessageAttachment[]) => {
+      if (isStreaming) return;
+      const trimmed = text.trim();
+      if (!trimmed && attachments.length === 0) return;
+
+      const userMsg: ChatMessage = {
+        id: createId(),
+        role: "user",
+        content: trimmed,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        createdAt: Date.now(),
+      };
+      const assistantId = createId();
+      const placeholder: ChatMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        model: sideModel || undefined,
+        createdAt: Date.now(),
+      };
+
+      const historyUpToUser = [...sideMessagesRef.current, userMsg];
+      setSideMessages([...historyUpToUser, placeholder]);
+      void streamSideReply(historyUpToUser, assistantId);
+    },
+    [isStreaming, sideModel, streamSideReply],
+  );
+
+  const handleEditUserMessage = useCallback(
+    (messageId: string, newContent: string) => {
+      const current = sideMessagesRef.current;
+      const idx = current.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+
+      stopStream();
+      const editedUser: ChatMessage = {
+        ...current[idx],
+        content: newContent,
+      };
+      const assistantId = createId();
+      const freshAssistant: ChatMessage = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        model: sideModel || undefined,
+        createdAt: Date.now(),
+      };
+      const historyUpToEdited = [...current.slice(0, idx), editedUser];
+      setSideMessages([...historyUpToEdited, freshAssistant]);
+      void streamSideReply(historyUpToEdited, assistantId);
+    },
+    [sideModel, stopStream, streamSideReply],
+  );
+
+  const handleUndoToMessage = useCallback(
+    (messageId: string) => {
+      stopStream();
+      const current = sideMessagesRef.current;
+      const idx = current.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+
+      const target = current[idx];
+      setSideMessages(current.slice(0, idx));
+      setSideDraft({
+        id: Date.now(),
+        text: target.content,
+        attachments: target.attachments,
+      });
+    },
+    [stopStream],
+  );
 
   const singleLinePreview = quotedText.replace(/\s+/g, " ").trim();
 
@@ -377,62 +438,39 @@ export function SideQuestionPanel({
               key={msg.id}
               message={msg}
               isStreaming={msg.id === streamingId}
+              onEditUserMessage={
+                msg.role === "user" && !isStreaming
+                  ? handleEditUserMessage
+                  : undefined
+              }
+              onUndoToMessage={
+                msg.role === "user" && !isStreaming
+                  ? handleUndoToMessage
+                  : undefined
+              }
               onOpenSettings={onOpenSettings ?? (() => {})}
             />
           ))
         )}
       </div>
 
-      {/* Compact composer */}
-      <div className="shrink-0 border-t border-[var(--border-subtle)]/70 p-3">
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] focus-within:border-[var(--border-strong)]">
-          <div className="px-3.5 pb-0.5 pt-2.5">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-              placeholder="Hỏi nhanh về đoạn đã chọn…"
-              className="chat-scroll max-h-[120px] w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2 px-3 pb-2 pt-1">
-            <span
-              title={currentModel}
-              className="truncate font-mono text-[11px] text-[var(--ink-muted)]"
-            >
-              {currentModel ? formatShortModelName(currentModel) : "Chưa chọn model"}
-            </span>
-            {isStreaming ? (
-              <button
-                type="button"
-                onClick={stopStream}
-                aria-label="Dừng trả lời"
-                title="Dừng trả lời"
-                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--surface-main)] transition-opacity hover:opacity-85"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleSend()}
-                disabled={!draft.trim()}
-                aria-label="Gửi câu hỏi phụ"
-                title="Gửi câu hỏi phụ"
-                className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:bg-[var(--surface-subtle)] disabled:text-[var(--ink-muted)]"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+      {/* Full ChatComposer (compact variant) with model/effort picker & attachments */}
+      <div className="shrink-0 border-t border-[var(--border-subtle)]/70">
+        <ChatComposer
+          compact
+          isStreaming={isStreaming}
+          onSend={handleSend}
+          onStop={stopStream}
+          focusTrigger={sideFocusTrigger}
+          externalDraft={sideDraft}
+          currentModel={sideModel}
+          fetchedModels={fetchedModels}
+          modelsLoading={modelsLoading}
+          onSelectModel={setSideModel}
+          onRefreshModels={onRefreshModels}
+          reasoningEffort={sideEffort}
+          onChangeReasoningEffort={setSideEffort}
+        />
       </div>
     </aside>
   );

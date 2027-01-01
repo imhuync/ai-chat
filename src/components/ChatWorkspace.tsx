@@ -2579,6 +2579,9 @@ export function ChatWorkspace({
           quotedText={sideQuestion.quotedText}
           parentMessages={messages}
           currentModel={currentModel}
+          fetchedModels={fetchedModels}
+          modelsLoading={modelsLoading}
+          onRefreshModels={() => void handleRefreshModels()}
           apiConfig={apiConfig}
           onClose={() => setSideQuestion(null)}
           onOpenSettings={() => setSettingsOpen(true)}
