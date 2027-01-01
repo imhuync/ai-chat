@@ -31,7 +31,6 @@ import {
 import { isBinaryGeneratedFile, parseMessageSegments } from "@/lib/file-blocks";
 import { triggerBlobDownload } from "@/lib/library";
 import { AttachmentIcon } from "./AttachmentIcon";
-import { BrandMark } from "./BrandMark";
 import { FileCard } from "./FileCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -707,12 +706,8 @@ export const MessageItem = memo(function MessageItem({
     !message.error;
 
   return (
-    <div className="group flex items-start gap-3 sm:gap-3.5">
-      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--accent)]">
-        <BrandMark className="h-3.5 w-3.5" active={isStreaming} />
-      </div>
-
-      <div className="min-w-0 flex-1 pt-0.5">
+    <div className="group w-full">
+      <div className="min-w-0">
         {/* Live task checklist card for parallel multi-file mode */}
         {hasTasks && message.tasks && (
           <TaskChecklistCard
