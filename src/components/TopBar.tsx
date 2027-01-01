@@ -13,6 +13,7 @@ import {
   Search,
 } from "lucide-react";
 import type { ModelInfo } from "@/types/chat";
+import { formatShortModelName } from "@/lib/api-utils";
 
 export function TopBar({
   sidebarOpen,
@@ -127,22 +128,29 @@ export function TopBar({
 
         {/* Model Selector Popover */}
         <div ref={containerRef} className="relative min-w-0">
-          <button
-            type="button"
-            onClick={() => setPopoverOpen((v) => !v)}
-            aria-haspopup="dialog"
-            aria-expanded={popoverOpen}
-            className="flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-hover)] sm:max-w-[300px]"
-          >
-            <span className="truncate">
-              {currentModel || "Chọn mô hình"}
-            </span>
-            <ChevronDown
-              className={`h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 ${
-                popoverOpen ? "rotate-180" : ""
-              }`}
-            />
-          </button>
+          <div className="group/model-btn relative">
+            <button
+              type="button"
+              onClick={() => setPopoverOpen((v) => !v)}
+              aria-haspopup="dialog"
+              aria-expanded={popoverOpen}
+              className="flex max-w-[160px] cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-hover)] sm:max-w-[200px]"
+            >
+              <span className="truncate">
+                {currentModel ? formatShortModelName(currentModel) : "Chọn mô hình"}
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150 ${
+                  popoverOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+            {currentModel && !popoverOpen && (
+              <div className="pointer-events-none absolute left-0 top-full z-50 mt-1.5 max-w-[calc(100vw-2rem)] truncate whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 font-mono text-xs font-medium text-[var(--ink-primary)] opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/model-btn:opacity-100">
+                {currentModel}
+              </div>
+            )}
+          </div>
 
           {popoverOpen && (
             <div

@@ -1438,6 +1438,43 @@ export function ChatWorkspace({
     [activeConversation, currentModel, scheduleConversationSync, streamCompletion],
   );
 
+  const handleForkFromMessage = useCallback(
+    (messageId: string) => {
+      if (!activeConversation) return;
+      const idx = activeConversation.messages.findIndex(
+        (m) => m.id === messageId,
+      );
+      if (idx === -1) return;
+
+      const now = Date.now();
+      const clonedMessages: ChatMessage[] = activeConversation.messages
+        .slice(0, idx + 1)
+        .map((m) => ({
+          ...m,
+          id: createId(),
+          attachments: m.attachments ? [...m.attachments] : undefined,
+        }));
+
+      const baseTitle =
+        activeConversation.title.replace(/\s*\(Fork\)$/i, "").trim() ||
+        "Cuộc trò chuyện mới";
+      const forked = createConversation(
+        activeConversation.model || currentModel || undefined,
+      );
+      forked.title = `${baseTitle} (Fork)`;
+      forked.messages = clonedMessages;
+      forked.createdAt = now;
+      forked.updatedAt = now;
+
+      setConversations((prev) => [forked, ...prev]);
+      setActiveId(forked.id);
+      setActiveView("chat");
+      isNearBottomRef.current = true;
+      scheduleConversationSync(forked.id, true);
+    },
+    [activeConversation, currentModel, scheduleConversationSync],
+  );
+
   const handleEditUserMessage = useCallback(
     (messageId: string, newContent: string) => {
       if (!activeConversation) return;
@@ -1796,6 +1833,11 @@ export function ChatWorkspace({
                         onRegenerate={
                           msg.role === "assistant" && !isStreaming
                             ? () => handleRegenerate(msg.id)
+                            : undefined
+                        }
+                        onFork={
+                          msg.role === "assistant" && !isStreaming
+                            ? () => handleForkFromMessage(msg.id)
                             : undefined
                         }
                         onEditUserMessage={

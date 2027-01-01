@@ -11,6 +11,7 @@ import {
   Circle,
   Copy,
   Download,
+  GitFork,
   Loader2,
   Pencil,
   RefreshCw,
@@ -20,7 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { ChatMessage, ChatTaskStep, MessageAttachment } from "@/types/chat";
-import { formatFileSize, formatLatency } from "@/lib/api-utils";
+import { formatFileSize, formatLatency, formatShortModelName } from "@/lib/api-utils";
 import { isBinaryGeneratedFile, parseMessageSegments } from "@/lib/file-blocks";
 import { triggerBlobDownload } from "@/lib/library";
 import { AttachmentIcon } from "./AttachmentIcon";
@@ -159,6 +160,7 @@ export const MessageItem = memo(function MessageItem({
   message,
   isStreaming,
   onRegenerate,
+  onFork,
   onEditUserMessage,
   onUndoToMessage,
   onOpenSettings,
@@ -166,6 +168,7 @@ export const MessageItem = memo(function MessageItem({
   message: ChatMessage;
   isStreaming: boolean;
   onRegenerate?: () => void;
+  onFork?: () => void;
   onEditUserMessage?: (messageId: string, newContent: string) => void;
   onUndoToMessage?: (messageId: string) => void;
   onOpenSettings: () => void;
@@ -897,23 +900,32 @@ export const MessageItem = memo(function MessageItem({
                 )}
               </button>
             )}
-            {onRegenerate && (
-              <button
-                type="button"
-                onClick={onRegenerate}
-                aria-label="Tạo lại phản hồi"
-                title="Tạo lại"
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>Tạo lại</span>
-              </button>
+            {onFork && (
+              <div className="group/fork relative inline-flex">
+                <span className="pointer-events-none absolute -top-9 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/fork:opacity-100">
+                  Tạo nhánh mới từ đây
+                </span>
+                <button
+                  type="button"
+                  onClick={onFork}
+                  aria-label="Tạo nhánh hội thoại mới từ đây"
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <GitFork className="h-3.5 w-3.5" />
+                  <span>Fork</span>
+                </button>
+              </div>
             )}
             {(message.model || latencyLabel) && (
               <span className="ml-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)]">
                 {message.model && (
-                  <span className="max-w-[180px] truncate font-mono">
-                    {message.model}
+                  <span className="group/model relative inline-flex items-center">
+                    <span className="pointer-events-none absolute -top-9 left-0 z-20 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 font-mono text-[11px] font-medium text-[var(--ink-primary)] opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/model:opacity-100">
+                      {message.model}
+                    </span>
+                    <span className="max-w-[120px] truncate font-mono sm:max-w-[150px]">
+                      {formatShortModelName(message.model)}
+                    </span>
                   </span>
                 )}
                 {message.model && latencyLabel && <span>·</span>}

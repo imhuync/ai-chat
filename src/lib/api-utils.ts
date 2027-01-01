@@ -146,3 +146,13 @@ export function formatLatency(ms?: number): string | null {
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(1)} s`;
 }
+
+export function formatShortModelName(model?: string | null): string {
+  const cleaned = model?.trim() ?? "";
+  if (!cleaned) return "";
+  const slashIdx = cleaned.lastIndexOf("/");
+  if (slashIdx !== -1 && slashIdx < cleaned.length - 1) {
+    return cleaned.slice(slashIdx + 1);
+  }
+  return cleaned;
+}
