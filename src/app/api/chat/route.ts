@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveChatEndpoint } from "@/lib/api-utils";
+import { getAuthenticatedUser } from "@/lib/auth";
+import { MEDIA_KEEP_RECENT_MESSAGES } from "@/lib/context-window";
 import {
   createParallelChatResponse,
   decideAutoParallel,
@@ -10,15 +12,20 @@ import {
   resolveUpstreamCredentials,
   type IncomingApiConfig,
 } from "@/lib/server-config";
+import { getUserConversation } from "@/lib/server-db";
 import type { MessageAttachment } from "@/types/chat";
 
 interface IncomingMessage {
+  id?: string;
   role: "user" | "assistant" | "system";
   content: string;
   attachments?: MessageAttachment[];
 }
 
 interface ChatRequestBody {
+  conversationId?: string;
+  historyCount?: number;
+  newMessages?: IncomingMessage[];
   messages?: IncomingMessage[];
   model?: string;
   temperature?: number;
@@ -62,7 +69,27 @@ async function formatMessagesForOpenAI(
     : FILE_GENERATION_PROMPT;
   formatted.push({ role: "system", content: mergedSystem });
 
-  for (const msg of messages) {
+  // Keep full image/audio payloads only for the last N media-bearing user messages
+  const mediaUserIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || m.role !== "user" || !Array.isArray(m.attachments)) continue;
+    if (
+      m.attachments.some(
+        (a) =>
+          (a.kind === "image" || a.kind === "audio") &&
+          typeof a.dataUrl === "string",
+      )
+    ) {
+      mediaUserIndices.push(i);
+    }
+  }
+  const activeMediaIndexSet = new Set(
+    mediaUserIndices.slice(-MEDIA_KEEP_RECENT_MESSAGES),
+  );
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
     if (!msg || !msg.role) continue;
     if (msg.role === "system") {
       if (msg.content?.trim()) {
@@ -103,7 +130,23 @@ async function formatMessagesForOpenAI(
         : blocks.join("\n\n");
     }
 
+    const shouldKeepMedia = activeMediaIndexSet.has(i);
     if (
+      (imageAttachments.length > 0 || audioAttachments.length > 0) &&
+      msg.role === "user" &&
+      !shouldKeepMedia
+    ) {
+      const mediaNotes: string[] = [
+        ...imageAttachments.map((img) => `[Ảnh đính kèm trước đó: ${img.name}]`),
+        ...audioAttachments.map(
+          (audio) => `[Âm thanh đính kèm trước đó: ${audio.name}]`,
+        ),
+      ];
+      textContent = textContent.trim()
+        ? `${mediaNotes.join("\n")}\n\n${textContent}`
+        : mediaNotes.join("\n");
+      formatted.push({ role: "user", content: textContent });
+    } else if (
       (imageAttachments.length > 0 || audioAttachments.length > 0) &&
       msg.role === "user"
     ) {
@@ -156,11 +199,47 @@ async function formatMessagesForOpenAI(
   return formatted;
 }
 
+interface NormalizedUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
 function encodeNormalizedEvent(payload: {
   content?: string;
   reasoning?: string;
+  usage?: NormalizedUsage;
 }): Uint8Array {
   return new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function extractUsageFromChunk(
+  parsed: Record<string, unknown>,
+): NormalizedUsage | undefined {
+  const usage = parsed.usage;
+  if (!usage || typeof usage !== "object") return undefined;
+  const u = usage as Record<string, unknown>;
+  const promptTokens =
+    typeof u.prompt_tokens === "number" && Number.isFinite(u.prompt_tokens)
+      ? u.prompt_tokens
+      : undefined;
+  const completionTokens =
+    typeof u.completion_tokens === "number" &&
+    Number.isFinite(u.completion_tokens)
+      ? u.completion_tokens
+      : undefined;
+  const totalTokens =
+    typeof u.total_tokens === "number" && Number.isFinite(u.total_tokens)
+      ? u.total_tokens
+      : undefined;
+  if (
+    promptTokens === undefined &&
+    completionTokens === undefined &&
+    totalTokens === undefined
+  ) {
+    return undefined;
+  }
+  return { promptTokens, completionTokens, totalTokens };
 }
 
 function extractDeltaFromChunk(parsed: Record<string, unknown>): {
@@ -233,7 +312,62 @@ export async function POST(req: Request) {
     );
   }
 
-  const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  let rawMessages: IncomingMessage[] = [];
+  if (
+    body.conversationId &&
+    (!Array.isArray(body.messages) || body.messages.length === 0)
+  ) {
+    const user = await getAuthenticatedUser();
+    const dbConv = user
+      ? await getUserConversation(user.id, body.conversationId)
+      : null;
+    if (!dbConv) {
+      return NextResponse.json(
+        { error: "Không tìm thấy lịch sử cuộc trò chuyện trên máy chủ." },
+        { status: 404 },
+      );
+    }
+
+    const baseSlice =
+      typeof body.historyCount === "number" &&
+      Number.isFinite(body.historyCount) &&
+      body.historyCount >= 0
+        ? dbConv.messages.slice(0, Math.floor(body.historyCount))
+        : dbConv.messages;
+
+    const seenIds = new Set<string>();
+    for (const m of baseSlice) {
+      if (!m || m.error || (!m.content && !m.attachments?.length)) continue;
+      if (m.id) seenIds.add(m.id);
+      rawMessages.push({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments?.map((a) =>
+          a.kind === "document" ? { ...a, dataUrl: undefined } : a,
+        ),
+      });
+    }
+
+    if (Array.isArray(body.newMessages)) {
+      for (const m of body.newMessages) {
+        if (!m || !m.role || (!m.content && !m.attachments?.length)) continue;
+        if (m.id && seenIds.has(m.id)) continue;
+        if (m.id) seenIds.add(m.id);
+        rawMessages.push({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          attachments: m.attachments?.map((a) =>
+            a.kind === "document" ? { ...a, dataUrl: undefined } : a,
+          ),
+        });
+      }
+    }
+  } else {
+    rawMessages = Array.isArray(body.messages) ? body.messages : [];
+  }
+
   if (rawMessages.length === 0) {
     return NextResponse.json(
       { error: "Không có tin nhắn nào để gửi." },
@@ -257,7 +391,7 @@ export async function POST(req: Request) {
       signal: req.signal,
     });
     if (shouldParallel) {
-      return createParallelChatResponse(req, body);
+      return createParallelChatResponse(req, { ...body, messages: rawMessages });
     }
   }
 
@@ -310,8 +444,15 @@ export async function POST(req: Request) {
       rawErr,
       upstream.status,
     );
+    const isContextOverflow =
+      /context.?length|maximum context|too many tokens|token limit|exceeds.*limit/i.test(
+        `${message} ${details ?? ""}`,
+      );
+    const finalMessage = isContextOverflow
+      ? `${message}\n\nGợi ý: Bấm vào chỉ số Context ở thanh trên cùng để Nén hội thoại (Compact) và tiếp tục trò chuyện.`
+      : message;
     return NextResponse.json(
-      { error: message, status: upstream.status, details },
+      { error: finalMessage, status: upstream.status, details },
       { status: upstream.status },
     );
   }
@@ -324,10 +465,14 @@ export async function POST(req: Request) {
     try {
       const json = (await upstream.json()) as Record<string, unknown>;
       const delta = extractDeltaFromChunk(json);
+      const usage = extractUsageFromChunk(json);
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           if (delta.content || delta.reasoning) {
             controller.enqueue(encodeNormalizedEvent(delta));
+          }
+          if (usage) {
+            controller.enqueue(encodeNormalizedEvent({ usage }));
           }
           controller.enqueue(encoder.encode("data: [DONE]\n\n"));
           controller.close();
@@ -394,8 +539,12 @@ export async function POST(req: Request) {
             return;
           }
           const delta = extractDeltaFromChunk(parsed);
+          const usage = extractUsageFromChunk(parsed);
           if (delta.content || delta.reasoning) {
             controller.enqueue(encodeNormalizedEvent(delta));
+          }
+          if (usage) {
+            controller.enqueue(encodeNormalizedEvent({ usage }));
           }
         } catch {
           // Skip malformed keep-alive or partial fragments

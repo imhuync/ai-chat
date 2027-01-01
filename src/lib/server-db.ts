@@ -450,6 +450,109 @@ export async function listUserConversations(
   return rows.map(mapConversationRow);
 }
 
+export interface ConversationDeltaPatch {
+  title?: string;
+  pinned?: boolean;
+  model?: string;
+  updatedAt?: number;
+  truncateFromIndex?: number;
+  appendMessages?: ChatMessage[];
+  updateMessage?: ChatMessage;
+}
+
+export async function getUserConversation(
+  userId: string,
+  conversationId: string,
+): Promise<Conversation | null> {
+  if (isPostgresConfigured()) {
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT id, title, pinned, model, messages_json, created_at, updated_at
+         FROM conversations
+         WHERE id = $1 AND user_id = $2
+         LIMIT 1`,
+        [conversationId, userId],
+      ),
+    );
+    if (rows.length === 0) return null;
+    return mapConversationRow(rows[0] as Record<string, unknown>);
+  }
+
+  const db = await getSqliteDb();
+  const row = db
+    .prepare(
+      `SELECT id, title, pinned, model, messages_json, created_at, updated_at
+       FROM conversations
+       WHERE id = ? AND user_id = ?
+       LIMIT 1`,
+    )
+    .get(conversationId, userId);
+  if (!row) return null;
+  return mapConversationRow(row as Record<string, unknown>);
+}
+
+export async function patchUserConversation(
+  userId: string,
+  conversationId: string,
+  patch: ConversationDeltaPatch,
+): Promise<boolean> {
+  const existing = await getUserConversation(userId, conversationId);
+  if (!existing) return false;
+
+  let messages = Array.isArray(existing.messages) ? [...existing.messages] : [];
+
+  if (
+    typeof patch.truncateFromIndex === "number" &&
+    Number.isFinite(patch.truncateFromIndex) &&
+    patch.truncateFromIndex >= 0
+  ) {
+    messages = messages.slice(0, Math.floor(patch.truncateFromIndex));
+  }
+
+  if (Array.isArray(patch.appendMessages)) {
+    for (const msg of patch.appendMessages) {
+      if (!msg || typeof msg.id !== "string" || !msg.role) continue;
+      const existingIdx = messages.findIndex((m) => m.id === msg.id);
+      if (existingIdx !== -1) {
+        messages[existingIdx] = msg;
+      } else {
+        messages.push(msg);
+      }
+    }
+  }
+
+  if (
+    patch.updateMessage &&
+    typeof patch.updateMessage.id === "string" &&
+    patch.updateMessage.role
+  ) {
+    const existingIdx = messages.findIndex(
+      (m) => m.id === patch.updateMessage!.id,
+    );
+    if (existingIdx !== -1) {
+      messages[existingIdx] = patch.updateMessage;
+    } else {
+      messages.push(patch.updateMessage);
+    }
+  }
+
+  const updated: Conversation = {
+    ...existing,
+    title: typeof patch.title === "string" ? patch.title : existing.title,
+    pinned:
+      typeof patch.pinned === "boolean" ? patch.pinned : Boolean(existing.pinned),
+    model: typeof patch.model === "string" ? patch.model : existing.model,
+    updatedAt:
+      typeof patch.updatedAt === "number" && Number.isFinite(patch.updatedAt)
+        ? patch.updatedAt
+        : Date.now(),
+    messages,
+  };
+
+  await upsertUserConversation(userId, updated);
+  return true;
+}
+
 export async function upsertUserConversation(
   userId: string,
   conv: Conversation,

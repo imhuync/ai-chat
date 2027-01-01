@@ -44,6 +44,7 @@ import {
   saveConversationsAsync,
 } from "@/lib/db";
 import { extractLibraryItems } from "@/lib/library";
+import { estimateConversationContext } from "@/lib/context-window";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { WelcomeScreen } from "./WelcomeScreen";
@@ -242,6 +243,11 @@ export function ChatWorkspace({
   } | null>(null);
   const [autoTitlingId, setAutoTitlingId] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [reportedUsageByConv, setReportedUsageByConv] = useState<
+    Record<string, { promptTokens: number; messageCount: number }>
+  >({});
+  const [isCompacting, setIsCompacting] = useState(false);
+  const [compactError, setCompactError] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -250,6 +256,9 @@ export function ChatWorkspace({
   const activeIdRef = useRef<string | null>(initialActiveId);
   const syncTimersRef = useRef<Map<string, number>>(new Map());
   const unsyncedIdsRef = useRef<Set<string>>(new Set());
+  const syncedConvIdsRef = useRef<Set<string>>(
+    new Set(initialConversations.map((c) => c.id)),
+  );
   const conversationsRef = useRef<Conversation[]>(initialConversations);
   const autoTitledIdsRef = useRef<Set<string>>(new Set());
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
@@ -280,11 +289,74 @@ export function ChatWorkspace({
     async (conv: Conversation): Promise<boolean> => {
       if (!userRef.current) return true;
       try {
-        let res = await fetch("/api/conversations", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conversation: conv }),
-        });
+        const serializedFull = JSON.stringify({ conversation: conv });
+        let res: Response;
+
+        // If full payload approaches Vercel's 4.5 MB limit, create shell via PUT and append in chunks via PATCH
+        if (serializedFull.length > 3_500_000) {
+          res = await fetch("/api/conversations", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              conversation: { ...conv, messages: [] },
+            }),
+          });
+          if (res.ok) {
+            const CHUNK_CHAR_BUDGET = 2_000_000;
+            let batch: ChatMessage[] = [];
+            let batchChars = 0;
+            const flushBatch = async (): Promise<boolean> => {
+              if (batch.length === 0) return true;
+              const patchRes = await fetch(
+                `/api/conversations/${encodeURIComponent(conv.id)}`,
+                {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    appendMessages: batch,
+                    updatedAt: conv.updatedAt,
+                  }),
+                },
+              );
+              batch = [];
+              batchChars = 0;
+              return patchRes.ok;
+            };
+
+            let allChunksOk = true;
+            for (const msg of conv.messages) {
+              const msgLen = JSON.stringify(msg).length;
+              if (batch.length > 0 && batchChars + msgLen > CHUNK_CHAR_BUDGET) {
+                if (!(await flushBatch())) {
+                  allChunksOk = false;
+                  break;
+                }
+              }
+              batch.push(msg);
+              batchChars += msgLen;
+            }
+            if (allChunksOk) {
+              allChunksOk = await flushBatch();
+            }
+            if (allChunksOk) {
+              syncedConvIdsRef.current.add(conv.id);
+              unsyncedIdsRef.current.delete(conv.id);
+              if (unsyncedIdsRef.current.size === 0) setSyncError(null);
+              return true;
+            }
+            unsyncedIdsRef.current.add(conv.id);
+            setSyncError(
+              "Không thể đồng bộ đầy đủ cuộc trò chuyện lớn lên máy chủ. Dữ liệu vẫn được giữ trên trình duyệt.",
+            );
+            return false;
+          }
+        } else {
+          res = await fetch("/api/conversations", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: serializedFull,
+          });
+        }
 
         if (res.status === 413) {
           const compact = stripOversizedDataUrls(conv);
@@ -294,6 +366,7 @@ export function ChatWorkspace({
             body: JSON.stringify({ conversation: compact }),
           });
           if (res.ok) {
+            syncedConvIdsRef.current.add(conv.id);
             unsyncedIdsRef.current.delete(conv.id);
             setSyncError(
               "Đoạn chat có nhiều ảnh/tệp lớn (>4.5 MB): đã đồng bộ toàn bộ nội dung văn bản lên máy chủ (các ảnh quá lớn chỉ lưu tạm trên thiết bị này).",
@@ -310,6 +383,7 @@ export function ChatWorkspace({
           return false;
         }
 
+        syncedConvIdsRef.current.add(conv.id);
         unsyncedIdsRef.current.delete(conv.id);
         if (unsyncedIdsRef.current.size === 0) {
           setSyncError(null);
@@ -324,6 +398,59 @@ export function ChatWorkspace({
       }
     },
     [],
+  );
+
+  const syncConversationDelta = useCallback(
+    async (
+      convId: string,
+      patch: {
+        title?: string;
+        pinned?: boolean;
+        model?: string;
+        updatedAt?: number;
+        truncateFromIndex?: number;
+        appendMessages?: ChatMessage[];
+        updateMessage?: ChatMessage;
+      },
+    ): Promise<boolean> => {
+      if (!userRef.current) return true;
+      if (!syncedConvIdsRef.current.has(convId)) {
+        const found = conversationsRef.current.find((c) => c.id === convId);
+        return found ? syncConversationToServer(found) : true;
+      }
+      try {
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(convId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          },
+        );
+        if (res.status === 404) {
+          syncedConvIdsRef.current.delete(convId);
+          const found = conversationsRef.current.find((c) => c.id === convId);
+          return found ? syncConversationToServer(found) : false;
+        }
+        if (!res.ok) {
+          unsyncedIdsRef.current.add(convId);
+          setSyncError(
+            `Không thể đồng bộ cuộc trò chuyện lên máy chủ (HTTP ${res.status}). Dữ liệu vẫn được giữ trên trình duyệt.`,
+          );
+          return false;
+        }
+        unsyncedIdsRef.current.delete(convId);
+        if (unsyncedIdsRef.current.size === 0) setSyncError(null);
+        return true;
+      } catch {
+        unsyncedIdsRef.current.add(convId);
+        setSyncError(
+          "Không thể đồng bộ cuộc trò chuyện lên máy chủ (lỗi mạng). Dữ liệu vẫn được giữ trên trình duyệt.",
+        );
+        return false;
+      }
+    },
+    [syncConversationToServer],
   );
 
   const retryUnsyncedConversations = useCallback(async () => {
@@ -575,6 +702,9 @@ export function ChatWorkspace({
           const accountConversations = Array.isArray(payload?.conversations)
             ? payload.conversations
             : [];
+          for (const srv of accountConversations) {
+            syncedConvIdsRef.current.add(srv.id);
+          }
           const hasLocalEdits =
             Boolean(abortControllerRef.current) ||
             syncTimersRef.current.size > 0;
@@ -900,6 +1030,9 @@ export function ChatWorkspace({
 
       setConversations(accountData.conversations);
       conversationsRef.current = accountData.conversations;
+      syncedConvIdsRef.current = new Set(
+        accountData.conversations.map((c) => c.id),
+      );
       fullConversationsLoadedRef.current = true;
       const nextActiveId =
         accountData.conversations.length > 0
@@ -949,6 +1082,9 @@ export function ChatWorkspace({
     }
     userRef.current = null;
     setUser(null);
+    syncedConvIdsRef.current.clear();
+    setReportedUsageByConv({});
+    setCompactError(null);
     fullConversationsLoadedRef.current = false;
     clearAccountShellCache();
     void clearAccountCacheAsync();
@@ -1012,21 +1148,66 @@ export function ChatWorkspace({
       updater: (msg: ChatMessage) => ChatMessage,
       immediateSync = false,
     ) => {
+      const updatedAt = Date.now();
+      let updatedMsg: ChatMessage | null = null;
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== convId) return c;
           return {
             ...c,
-            updatedAt: Date.now(),
-            messages: c.messages.map((m) =>
-              m.id === assistantId ? updater(m) : m,
-            ),
+            updatedAt,
+            messages: c.messages.map((m) => {
+              if (m.id !== assistantId) return m;
+              const next = updater(m);
+              updatedMsg = next;
+              return next;
+            }),
           };
         }),
       );
+      if (userRef.current && syncedConvIdsRef.current.has(convId)) {
+        if (immediateSync) {
+          const existingTimer = syncTimersRef.current.get(convId);
+          if (existingTimer) {
+            window.clearTimeout(existingTimer);
+            syncTimersRef.current.delete(convId);
+          }
+          window.setTimeout(() => {
+            const found = conversationsRef.current
+              .find((c) => c.id === convId)
+              ?.messages.find((m) => m.id === assistantId);
+            const target = found ?? updatedMsg;
+            if (target) {
+              void syncConversationDelta(convId, {
+                updateMessage: target,
+                updatedAt,
+              });
+            }
+          }, 0);
+        } else {
+          const existingTimer = syncTimersRef.current.get(convId);
+          if (existingTimer) {
+            window.clearTimeout(existingTimer);
+          }
+          const timer = window.setTimeout(() => {
+            syncTimersRef.current.delete(convId);
+            const found = conversationsRef.current
+              .find((c) => c.id === convId)
+              ?.messages.find((m) => m.id === assistantId);
+            if (found) {
+              void syncConversationDelta(convId, {
+                updateMessage: found,
+                updatedAt,
+              });
+            }
+          }, 600);
+          syncTimersRef.current.set(convId, timer);
+        }
+        return;
+      }
       scheduleConversationSync(convId, immediateSync);
     },
-    [scheduleConversationSync],
+    [scheduleConversationSync, syncConversationDelta],
   );
 
   const requestAiTitle = useCallback(
@@ -1058,12 +1239,16 @@ export function ChatWorkspace({
         setConversations((prev) =>
           prev.map((c) => (c.id === convId ? { ...c, title: nextTitle } : c)),
         );
-        scheduleConversationSync(convId, true);
+        if (userRef.current && syncedConvIdsRef.current.has(convId)) {
+          void syncConversationDelta(convId, { title: nextTitle });
+        } else {
+          scheduleConversationSync(convId, true);
+        }
       } catch {
         // Keep fallback prompt-derived title silently
       }
     },
-    [apiConfig, scheduleConversationSync],
+    [apiConfig, scheduleConversationSync, syncConversationDelta],
   );
 
   const streamCompletion = useCallback(
@@ -1073,6 +1258,7 @@ export function ChatWorkspace({
       assistantId: string,
       modelToUse: string,
       shouldAutoTitle = false,
+      dbSyncOptions?: { historyCount: number; newMessages: ChatMessage[] },
     ) => {
       stopStreaming();
       const controller = new AbortController();
@@ -1086,28 +1272,94 @@ export function ChatWorkspace({
       let sseReasoning = "";
       let latestTasks: ChatTaskStep[] | undefined;
 
+      const sanitizeOutgoing = (m: ChatMessage) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments?.map((a) =>
+          a.kind === "document" ? { ...a, dataUrl: undefined } : a,
+        ),
+      });
+
+      const useDbHistory = Boolean(
+        userRef.current &&
+          syncedConvIdsRef.current.has(convId) &&
+          dbSyncOptions,
+      );
+
       try {
-        const res = await fetch("/api/chat", {
+        const buildFullBody = () => ({
+          messages: historyMessages
+            .filter((m) => !m.error && (m.content || m.attachments?.length))
+            .map(sanitizeOutgoing),
+          model: modelToUse,
+          temperature: apiConfig.temperature,
+          maxTokens: apiConfig.maxTokens,
+          systemPrompt: apiConfig.systemPrompt,
+          apiConfig,
+        });
+
+        let res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            messages: historyMessages
-              .filter((m) => !m.error && (m.content || m.attachments?.length))
-              .map((m) => ({
-                role: m.role,
-                content: m.content,
-                attachments: m.attachments?.map((a) =>
-                  a.kind === "document" ? { ...a, dataUrl: undefined } : a,
-                ),
-              })),
-            model: modelToUse,
-            temperature: apiConfig.temperature,
-            maxTokens: apiConfig.maxTokens,
-            systemPrompt: apiConfig.systemPrompt,
-            apiConfig,
-          }),
+          body: JSON.stringify(
+            useDbHistory && dbSyncOptions
+              ? {
+                  conversationId: convId,
+                  historyCount: dbSyncOptions.historyCount,
+                  newMessages: dbSyncOptions.newMessages
+                    .filter(
+                      (m) => !m.error && (m.content || m.attachments?.length),
+                    )
+                    .map(sanitizeOutgoing),
+                  model: modelToUse,
+                  temperature: apiConfig.temperature,
+                  maxTokens: apiConfig.maxTokens,
+                  systemPrompt: apiConfig.systemPrompt,
+                  apiConfig,
+                }
+              : buildFullBody(),
+          ),
           signal: controller.signal,
         });
+
+        if (useDbHistory && res.status === 404) {
+          syncedConvIdsRef.current.delete(convId);
+          const fallbackBody = JSON.stringify(buildFullBody());
+          if (fallbackBody.length < 4_000_000) {
+            res = await fetch("/api/chat", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: fallbackBody,
+              signal: controller.signal,
+            });
+          } else {
+            const convObj = conversationsRef.current.find(
+              (c) => c.id === convId,
+            );
+            if (convObj && (await syncConversationToServer(convObj))) {
+              res = await fetch("/api/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  conversationId: convId,
+                  historyCount: dbSyncOptions?.historyCount,
+                  newMessages: dbSyncOptions?.newMessages
+                    .filter(
+                      (m) => !m.error && (m.content || m.attachments?.length),
+                    )
+                    .map(sanitizeOutgoing),
+                  model: modelToUse,
+                  temperature: apiConfig.temperature,
+                  maxTokens: apiConfig.maxTokens,
+                  systemPrompt: apiConfig.systemPrompt,
+                  apiConfig,
+                }),
+                signal: controller.signal,
+              });
+            }
+          }
+        }
 
         if (!res.ok) {
           let message = `Lỗi HTTP ${res.status} từ máy chủ.`;
@@ -1174,11 +1426,30 @@ export function ChatWorkspace({
               content?: string;
               reasoning?: string;
               tasks?: ChatTaskStep[];
+              usage?: {
+                promptTokens?: number;
+                completionTokens?: number;
+                totalTokens?: number;
+              };
               error?: string;
             };
             if (delta.error) {
               streamError = delta.error;
               return;
+            }
+            if (
+              delta.usage &&
+              typeof delta.usage.promptTokens === "number" &&
+              delta.usage.promptTokens > 0
+            ) {
+              const promptTokens = delta.usage.promptTokens;
+              setReportedUsageByConv((prev) => ({
+                ...prev,
+                [convId]: {
+                  promptTokens,
+                  messageCount: historyMessages.length,
+                },
+              }));
             }
             if (delta.reasoning) {
               sseReasoning += delta.reasoning;
@@ -1296,7 +1567,13 @@ export function ChatWorkspace({
         setStreamingMessageId((prev) => (prev === assistantId ? null : prev));
       }
     },
-    [apiConfig, requestAiTitle, stopStreaming, updateAssistantMessage],
+    [
+      apiConfig,
+      requestAiTitle,
+      stopStreaming,
+      syncConversationToServer,
+      updateAssistantMessage,
+    ],
   );
 
   const handleSend = useCallback(
@@ -1325,6 +1602,8 @@ export function ChatWorkspace({
       let nextHistory: ChatMessage[] = [];
       let isFirstTurn = false;
       let shouldAutoTitle = false;
+      let existingConvCount: number | null = null;
+      let existingConvTitle: string | null = null;
 
       if (!targetConvId || !conversations.some((c) => c.id === targetConvId)) {
         isFirstTurn = true;
@@ -1339,7 +1618,11 @@ export function ChatWorkspace({
         setActiveId(newConv.id);
       } else {
         const existing = conversations.find((c) => c.id === targetConvId)!;
+        existingConvCount = existing.messages.length;
         isFirstTurn = existing.messages.length === 0;
+        existingConvTitle = isFirstTurn
+          ? generateTitleFromPrompt(titleSeed)
+          : existing.title;
         const isSecondTurnAfterGreeting =
           existing.messages.length === 2 &&
           !manuallyRenamedIdsRef.current.has(targetConvId) &&
@@ -1377,13 +1660,30 @@ export function ChatWorkspace({
         return;
       }
 
-      scheduleConversationSync(targetConvId, true);
+      const useDelta =
+        existingConvCount !== null &&
+        Boolean(userRef.current && syncedConvIdsRef.current.has(targetConvId));
+
+      if (useDelta) {
+        void syncConversationDelta(targetConvId, {
+          title: existingConvTitle ?? undefined,
+          model: currentModel || undefined,
+          updatedAt: now,
+          appendMessages: [userMessage, assistantMessage],
+        });
+      } else {
+        scheduleConversationSync(targetConvId, true);
+      }
+
       void streamCompletion(
         targetConvId,
         nextHistory,
         assistantMessage.id,
         currentModel,
         shouldAutoTitle,
+        existingConvCount !== null
+          ? { historyCount: existingConvCount, newMessages: [userMessage] }
+          : undefined,
       );
     },
     [
@@ -1393,6 +1693,7 @@ export function ChatWorkspace({
       isConfigured,
       scheduleConversationSync,
       streamCompletion,
+      syncConversationDelta,
       updateAssistantMessage,
     ],
   );
@@ -1426,16 +1727,35 @@ export function ChatWorkspace({
             : c,
         ),
       );
-      scheduleConversationSync(activeConversation.id, true);
+      if (
+        userRef.current &&
+        syncedConvIdsRef.current.has(activeConversation.id)
+      ) {
+        void syncConversationDelta(activeConversation.id, {
+          truncateFromIndex: idx,
+          appendMessages: [freshAssistant],
+          updatedAt: now,
+        });
+      } else {
+        scheduleConversationSync(activeConversation.id, true);
+      }
 
       void streamCompletion(
         activeConversation.id,
         historyBefore,
         freshAssistant.id,
         currentModel,
+        false,
+        { historyCount: idx, newMessages: [] },
       );
     },
-    [activeConversation, currentModel, scheduleConversationSync, streamCompletion],
+    [
+      activeConversation,
+      currentModel,
+      scheduleConversationSync,
+      streamCompletion,
+      syncConversationDelta,
+    ],
   );
 
   const handleForkFromMessage = useCallback(
@@ -1512,16 +1832,180 @@ export function ChatWorkspace({
             : c,
         ),
       );
-      scheduleConversationSync(activeConversation.id, true);
+      if (
+        userRef.current &&
+        syncedConvIdsRef.current.has(activeConversation.id)
+      ) {
+        void syncConversationDelta(activeConversation.id, {
+          truncateFromIndex: idx,
+          appendMessages: [editedUser, freshAssistant],
+          updatedAt: now,
+        });
+      } else {
+        scheduleConversationSync(activeConversation.id, true);
+      }
 
       void streamCompletion(
         activeConversation.id,
         historyUpToEdited,
         freshAssistant.id,
         currentModel,
+        false,
+        { historyCount: idx, newMessages: [editedUser] },
       );
     },
-    [activeConversation, currentModel, scheduleConversationSync, streamCompletion],
+    [
+      activeConversation,
+      currentModel,
+      scheduleConversationSync,
+      streamCompletion,
+      syncConversationDelta,
+    ],
+  );
+
+  const handleCompactConversation = useCallback(
+    async (mode: "direct" | "fork") => {
+      if (!activeConversation || isCompacting) return;
+      if (activeConversation.messages.length < 4) return;
+      stopStreaming();
+      setIsCompacting(true);
+      setCompactError(null);
+
+      try {
+        const useDb = Boolean(
+          userRef.current &&
+            syncedConvIdsRef.current.has(activeConversation.id),
+        );
+        const res = await fetch("/api/compact", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            useDb
+              ? {
+                  conversationId: activeConversation.id,
+                  keepRecentCount: 6,
+                  model: currentModel || activeConversation.model,
+                  apiConfig,
+                }
+              : {
+                  messages: activeConversation.messages,
+                  keepRecentCount: 6,
+                  model: currentModel || activeConversation.model,
+                  apiConfig,
+                },
+          ),
+        });
+
+        const data = (await res.json().catch(() => ({}))) as {
+          summary?: string;
+          splitIdx?: number;
+          compactedCount?: number;
+          error?: string;
+        };
+
+        if (!res.ok || !data.summary) {
+          setCompactError(
+            data.error || `Không thể nén hội thoại (HTTP ${res.status}).`,
+          );
+          return;
+        }
+
+        const now = Date.now();
+        const splitIdx =
+          typeof data.splitIdx === "number" && data.splitIdx >= 0
+            ? data.splitIdx
+            : Math.max(0, activeConversation.messages.length - 6);
+        const compactedCount = data.compactedCount ?? splitIdx;
+
+        const summaryUserMsg: ChatMessage = {
+          id: createId(),
+          role: "user",
+          content: `[Tóm tắt ngữ cảnh từ ${compactedCount} tin nhắn trước đó]\n\n${data.summary}`,
+          createdAt: now - 1,
+        };
+        const summaryAsstMsg: ChatMessage = {
+          id: createId(),
+          role: "assistant",
+          content:
+            "Đã ghi nhớ toàn bộ ngữ cảnh đã nén ở trên. Bạn có thể tiếp tục cuộc trò chuyện.",
+          model: currentModel || activeConversation.model || undefined,
+          createdAt: now,
+        };
+        const keptMessages = activeConversation.messages
+          .slice(splitIdx)
+          .map((m) =>
+            mode === "fork"
+              ? {
+                  ...m,
+                  id: createId(),
+                  attachments: m.attachments ? [...m.attachments] : undefined,
+                }
+              : m,
+          );
+        const compactedMessages = [
+          summaryUserMsg,
+          summaryAsstMsg,
+          ...keptMessages,
+        ];
+
+        if (mode === "fork") {
+          const baseTitle =
+            activeConversation.title
+              .replace(/\s*\((Fork|Đã nén)\)$/gi, "")
+              .trim() || "Cuộc trò chuyện mới";
+          const forked = createConversation(
+            activeConversation.model || currentModel || undefined,
+          );
+          forked.title = `${baseTitle} (Đã nén)`;
+          forked.messages = compactedMessages;
+          forked.createdAt = now;
+          forked.updatedAt = now;
+
+          setConversations((prev) => [forked, ...prev]);
+          setActiveId(forked.id);
+          setActiveView("chat");
+          isNearBottomRef.current = true;
+          setScrollTrigger((n) => n + 1);
+          setReportedUsageByConv((prev) => {
+            const next = { ...prev };
+            delete next[forked.id];
+            return next;
+          });
+          scheduleConversationSync(forked.id, true);
+        } else {
+          const targetId = activeConversation.id;
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === targetId
+                ? {
+                    ...c,
+                    updatedAt: now,
+                    messages: compactedMessages,
+                  }
+                : c,
+            ),
+          );
+          setReportedUsageByConv((prev) => {
+            const next = { ...prev };
+            delete next[targetId];
+            return next;
+          });
+          scheduleConversationSync(targetId, true);
+        }
+      } catch {
+        setCompactError("Lỗi mạng khi gọi API nén hội thoại.");
+      } finally {
+        setIsCompacting(false);
+      }
+    },
+    [
+      activeConversation,
+      apiConfig,
+      currentModel,
+      isCompacting,
+      scheduleConversationSync,
+      stopStreaming,
+    ],
   );
 
   const handleUndoToMessage = useCallback(
@@ -1535,25 +2019,41 @@ export function ChatWorkspace({
 
       const target = activeConversation.messages[idx];
       const nextMessages = activeConversation.messages.slice(0, idx);
+      const updatedAt = Date.now();
       setConversations((prev) =>
         prev.map((c) =>
           c.id === activeConversation.id
             ? {
                 ...c,
-                updatedAt: Date.now(),
+                updatedAt,
                 messages: nextMessages,
               }
             : c,
         ),
       );
-      scheduleConversationSync(activeConversation.id, true);
+      if (
+        userRef.current &&
+        syncedConvIdsRef.current.has(activeConversation.id)
+      ) {
+        void syncConversationDelta(activeConversation.id, {
+          truncateFromIndex: idx,
+          updatedAt,
+        });
+      } else {
+        scheduleConversationSync(activeConversation.id, true);
+      }
       setComposerDraft({
         id: Date.now(),
         text: target.content,
         attachments: target.attachments,
       });
     },
-    [activeConversation, scheduleConversationSync, stopStreaming],
+    [
+      activeConversation,
+      scheduleConversationSync,
+      stopStreaming,
+      syncConversationDelta,
+    ],
   );
 
   const handleRenameConversation = useCallback(
@@ -1562,9 +2062,13 @@ export function ChatWorkspace({
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, title } : c)),
       );
-      scheduleConversationSync(id, true);
+      if (userRef.current && syncedConvIdsRef.current.has(id)) {
+        void syncConversationDelta(id, { title });
+      } else {
+        scheduleConversationSync(id, true);
+      }
     },
-    [scheduleConversationSync],
+    [scheduleConversationSync, syncConversationDelta],
   );
 
   const handleAutoTitleConversation = useCallback(
@@ -1625,24 +2129,34 @@ export function ChatWorkspace({
         setConversations((prev) =>
           prev.map((c) => (c.id === convId ? { ...c, title: nextTitle } : c)),
         );
-        scheduleConversationSync(convId, true);
+        if (userRef.current && syncedConvIdsRef.current.has(convId)) {
+          void syncConversationDelta(convId, { title: nextTitle });
+        } else {
+          scheduleConversationSync(convId, true);
+        }
       } catch {
         // Ignore transient network errors
       } finally {
         setAutoTitlingId((cur) => (cur === convId ? null : cur));
       }
     },
-    [apiConfig, currentModel, scheduleConversationSync],
+    [apiConfig, currentModel, scheduleConversationSync, syncConversationDelta],
   );
 
   const handleTogglePin = useCallback(
     (id: string) => {
+      const target = conversationsRef.current.find((c) => c.id === id);
+      const nextPinned = target ? !target.pinned : true;
       setConversations((prev) =>
-        prev.map((c) => (c.id === id ? { ...c, pinned: !c.pinned } : c)),
+        prev.map((c) => (c.id === id ? { ...c, pinned: nextPinned } : c)),
       );
-      scheduleConversationSync(id, true);
+      if (userRef.current && syncedConvIdsRef.current.has(id)) {
+        void syncConversationDelta(id, { pinned: nextPinned });
+      } else {
+        scheduleConversationSync(id, true);
+      }
     },
-    [scheduleConversationSync],
+    [scheduleConversationSync, syncConversationDelta],
   );
 
   const handleDeleteConversation = useCallback(
@@ -1656,6 +2170,7 @@ export function ChatWorkspace({
         window.clearTimeout(timer);
         syncTimersRef.current.delete(id);
       }
+      syncedConvIdsRef.current.delete(id);
       setConversations((prev) => prev.filter((c) => c.id !== id));
       if (userRef.current) {
         void fetch(`/api/conversations/${encodeURIComponent(id)}`, {
@@ -1706,6 +2221,34 @@ export function ChatWorkspace({
 
   const messages = activeConversation?.messages ?? [];
   const isStreaming = Boolean(streamingMessageId);
+  const contextUsage = useMemo(() => {
+    if (!activeConversation || messages.length === 0 || activeView !== "chat") {
+      return null;
+    }
+    const reported = reportedUsageByConv[activeConversation.id];
+    const validReportedTokens =
+      reported && reported.messageCount === messages.length - 1
+        ? reported.promptTokens
+        : null;
+    return estimateConversationContext(
+      messages,
+      apiConfig.systemPrompt,
+      currentModel,
+      validReportedTokens,
+    );
+  }, [
+    activeConversation,
+    activeView,
+    apiConfig.systemPrompt,
+    currentModel,
+    messages,
+    reportedUsageByConv,
+  ]);
+  const canCompact =
+    Boolean(activeConversation) &&
+    messages.length >= 4 &&
+    !isStreaming &&
+    isConfigured;
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--surface-main)]">
@@ -1754,6 +2297,12 @@ export function ChatWorkspace({
             }
           }}
           isConfigured={isConfigured}
+          contextUsage={contextUsage}
+          canCompact={canCompact}
+          isCompacting={isCompacting}
+          compactError={compactError}
+          onCompactDirect={() => void handleCompactConversation("direct")}
+          onForkAndCompact={() => void handleCompactConversation("fork")}
         />
 
         {syncError && (
