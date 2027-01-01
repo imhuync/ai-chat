@@ -2563,21 +2563,6 @@ export function ChatWorkspace({
                 ) : null}
               </div>
 
-              {/* Scroll-to-bottom floating action button */}
-              {showScrollBottom && messages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    isNearBottomRef.current = true;
-                    scrollToBottom("smooth");
-                  }}
-                  aria-label="Cuộn xuống cuối"
-                  className="absolute bottom-[112px] left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <ArrowDown className="h-4 w-4" />
-                </button>
-              )}
-
               {/* Persistent sliding composer: centered on empty chat, docked at bottom otherwise */}
               <div
                 className={`relative z-10 w-full shrink-0 will-change-transform ${
@@ -2590,6 +2575,21 @@ export function ChatWorkspace({
                     : "translate-y-0"
                 }`}
               >
+                {/* Scroll-to-bottom floating action button */}
+                {showScrollBottom && messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      isNearBottomRef.current = true;
+                      scrollToBottom("smooth");
+                    }}
+                    aria-label="Cuộn xuống cuối"
+                    className="absolute bottom-full left-1/2 z-20 mb-2 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                )}
+
                 {/* Welcome heading anchored right above composer, fades smoothly */}
                 <div
                   aria-hidden={!isEmptyChat}
