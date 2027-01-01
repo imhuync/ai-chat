@@ -20,11 +20,20 @@ export interface MessageAttachment {
   size: number;
 }
 
+export interface ChatTaskStep {
+  id: string;
+  title: string;
+  status: "pending" | "in_progress" | "done" | "failed";
+  detail?: string;
+  durationMs?: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
   reasoning?: string;
+  tasks?: ChatTaskStep[];
   attachments?: MessageAttachment[];
   model?: string;
   createdAt: number;

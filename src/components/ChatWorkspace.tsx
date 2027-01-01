@@ -13,6 +13,7 @@ import type {
   ApiConfig,
   AuthUser,
   ChatMessage,
+  ChatTaskStep,
   Conversation,
   InitialBootstrapData,
   MessageAttachment,
@@ -974,6 +975,7 @@ export function ChatWorkspace({
       const startedAt = Date.now();
       let rawContent = "";
       let sseReasoning = "";
+      let latestTasks: ChatTaskStep[] | undefined;
 
       try {
         const endpoint = parallelMode ? "/api/chat-parallel" : "/api/chat";
@@ -1047,6 +1049,7 @@ export function ChatWorkspace({
             ...msg,
             content: parsed.content,
             reasoning: combinedReasoning || undefined,
+            tasks: latestTasks ?? msg.tasks,
           }));
         };
 
@@ -1060,6 +1063,7 @@ export function ChatWorkspace({
             const delta = JSON.parse(dataStr) as {
               content?: string;
               reasoning?: string;
+              tasks?: ChatTaskStep[];
               error?: string;
             };
             if (delta.error) {
@@ -1068,6 +1072,9 @@ export function ChatWorkspace({
             }
             if (delta.reasoning) {
               sseReasoning += delta.reasoning;
+            }
+            if (Array.isArray(delta.tasks)) {
+              latestTasks = delta.tasks;
             }
             if (delta.content) {
               rawContent += delta.content;
@@ -1117,7 +1124,7 @@ export function ChatWorkspace({
               ...msg,
               latencyMs: elapsed,
               error:
-                !finalContent && !msg.reasoning
+                !finalContent && !msg.reasoning && !msg.tasks?.length
                   ? "Mô hình trả về phản hồi rỗng. Hãy thử lại hoặc kiểm tra Model ID."
                   : undefined,
             }),

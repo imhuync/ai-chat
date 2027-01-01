@@ -5,7 +5,7 @@ import {
   resolveUpstreamCredentials,
   type IncomingApiConfig,
 } from "@/lib/server-config";
-import type { MessageAttachment } from "@/types/chat";
+import type { ChatTaskStep, MessageAttachment } from "@/types/chat";
 
 const MAX_FILES = 12;
 const CONCURRENCY = 4;
@@ -38,7 +38,11 @@ interface PlanResult {
 
 const encoder = new TextEncoder();
 
-function encodeSseEvent(payload: { content?: string; reasoning?: string }): Uint8Array {
+function encodeSseEvent(payload: {
+  content?: string;
+  reasoning?: string;
+  tasks?: ChatTaskStep[];
+}): Uint8Array {
   return encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
@@ -298,7 +302,11 @@ export async function POST(req: Request) {
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const startedAllAt = Date.now();
-      const send = (payload: { content?: string; reasoning?: string }) => {
+      const send = (payload: {
+        content?: string;
+        reasoning?: string;
+        tasks?: ChatTaskStep[];
+      }) => {
         try {
           controller.enqueue(encodeSseEvent(payload));
         } catch {
@@ -315,12 +323,31 @@ export async function POST(req: Request) {
         }
       };
 
+      const tasks: ChatTaskStep[] = [
+        {
+          id: "plan",
+          title: "Phân tích yêu cầu & chia danh sách tệp",
+          status: "in_progress",
+        },
+      ];
+      const emitTasks = () => {
+        send({ tasks: tasks.map((t) => ({ ...t })) });
+      };
+      const updateTask = (
+        id: string,
+        patch: Partial<ChatTaskStep>,
+      ) => {
+        const found = tasks.find((t) => t.id === id);
+        if (found) {
+          Object.assign(found, patch);
+        }
+        emitTasks();
+      };
+
       try {
         // Stage 1: Plan the archive structure and per-file tasks
-        send({
-          reasoning:
-            "📋 Đang phân tích yêu cầu và chia task tạo tệp song song...\n",
-        });
+        const planStartedAt = Date.now();
+        emitTasks();
 
         const plannerSystem = [
           userSystemPrompt,
@@ -356,6 +383,11 @@ Quy tắc:
 
         const plan = parsePlanResponse(planRaw);
         if (!plan) {
+          updateTask("plan", {
+            status: "failed",
+            detail: "Không thể phân tách danh sách tệp",
+            durationMs: Date.now() - planStartedAt,
+          });
           send({
             content:
               "Không thể tự động chia danh sách tệp từ yêu cầu này. Bạn hãy thử mô tả cụ thể hơn các tệp cần tạo (hoặc tắt chế độ **Song song** để chat thông thường).",
@@ -365,12 +397,25 @@ Quy tắc:
         }
 
         const workerCount = Math.min(CONCURRENCY, plan.files.length);
-        send({
-          reasoning:
-            `✅ Đã chia thành ${plan.files.length} tệp (chạy song song tối đa ${workerCount} luồng):\n` +
-            plan.files.map((f) => `- ${f.path}`).join("\n") +
-            "\n\n",
+        const planTask = tasks.find((t) => t.id === "plan");
+        if (planTask) {
+          planTask.status = "done";
+          planTask.title = `Chia thành ${plan.files.length} tệp (tối đa ${workerCount} luồng song song)`;
+          planTask.durationMs = Date.now() - planStartedAt;
+        }
+        for (let i = 0; i < plan.files.length; i++) {
+          tasks.push({
+            id: `file-${i}`,
+            title: `Tạo ${plan.files[i].path}`,
+            status: "pending",
+          });
+        }
+        tasks.push({
+          id: "pack",
+          title: `Đóng gói ${plan.archiveName}`,
+          status: "pending",
         });
+        emitTasks();
 
         // Stage 2: Parallel fan-out worker pool
         const fullTreeText = plan.files
@@ -394,7 +439,7 @@ Quy tắc:
             const file = plan.files[currentIdx];
             const ext = file.path.split(".").pop()?.toLowerCase() || "";
             const fileStart = Date.now();
-            send({ reasoning: `⚡ Đang tạo: ${file.path}\n` });
+            updateTask(`file-${currentIdx}`, { status: "in_progress" });
 
             const workerSystem = [
               userSystemPrompt,
@@ -429,8 +474,10 @@ Quy tắc:
                 path: file.path,
                 content: cleanedContent,
               };
-              const elapsedSec = ((Date.now() - fileStart) / 1000).toFixed(1);
-              send({ reasoning: `✓ Hoàn thành: ${file.path} (${elapsedSec}s)\n` });
+              updateTask(`file-${currentIdx}`, {
+                status: "done",
+                durationMs: Date.now() - fileStart,
+              });
             } catch (err) {
               if (req.signal.aborted) return;
               const message =
@@ -440,7 +487,11 @@ Quy tắc:
                 content: "",
                 error: message,
               };
-              send({ reasoning: `✗ Lỗi: ${file.path} — ${message}\n` });
+              updateTask(`file-${currentIdx}`, {
+                status: "failed",
+                detail: message,
+                durationMs: Date.now() - fileStart,
+              });
             }
           }
         };
@@ -460,6 +511,10 @@ Quy tắc:
         const totalSec = ((Date.now() - startedAllAt) / 1000).toFixed(1);
 
         if (succeeded.length === 0) {
+          updateTask("pack", {
+            status: "failed",
+            detail: "Không có tệp nào tạo thành công",
+          });
           send({
             content:
               "Tất cả các tác vụ tạo tệp song song đều gặp lỗi.\n\n" +
@@ -468,6 +523,9 @@ Quy tắc:
           finish();
           return;
         }
+
+        const packStart = Date.now();
+        updateTask("pack", { status: "in_progress" });
 
         const summaryLines: string[] = [
           `Đã chia task và tạo song song **${succeeded.length}/${plan.files.length}** tệp trong **${totalSec}s** (tối đa ${workerCount} luồng đồng thời):`,
@@ -498,6 +556,10 @@ Quy tắc:
           `</ai-file>`,
         ].join("\n");
 
+        updateTask("pack", {
+          status: "done",
+          durationMs: Date.now() - packStart,
+        });
         send({ content: finalContent });
         finish();
       } catch (err) {

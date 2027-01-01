@@ -5,7 +5,10 @@ import {
   AlertCircle,
   Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ChevronRight,
+  Circle,
   Copy,
   Download,
   Loader2,
@@ -13,8 +16,9 @@ import {
   RefreshCw,
   Settings,
   X,
+  XCircle,
 } from "lucide-react";
-import type { ChatMessage } from "@/types/chat";
+import type { ChatMessage, ChatTaskStep } from "@/types/chat";
 import { formatFileSize, formatLatency } from "@/lib/api-utils";
 import { parseMessageSegments } from "@/lib/file-blocks";
 import { triggerBlobDownload } from "@/lib/library";
@@ -22,6 +26,133 @@ import { AttachmentIcon } from "./AttachmentIcon";
 import { BrandMark } from "./BrandMark";
 import { FileCard } from "./FileCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+
+function TaskChecklistCard({
+  tasks,
+  isStreaming,
+  latencyMs,
+  createdAt,
+}: {
+  tasks: ChatTaskStep[];
+  isStreaming: boolean;
+  latencyMs?: number;
+  createdAt: number;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    Math.max(0, Math.round((Date.now() - createdAt) / 1000)),
+  );
+
+  useEffect(() => {
+    if (!isStreaming) return;
+    const tick = () => {
+      setElapsedSec(Math.max(0, Math.round((Date.now() - createdAt) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isStreaming, createdAt]);
+
+  const activeSteps = tasks.filter((t) => t.status === "in_progress");
+  const doneCount = tasks.filter((t) => t.status === "done").length;
+  const failedCount = tasks.filter((t) => t.status === "failed").length;
+  const displaySec = isStreaming
+    ? elapsedSec
+    : latencyMs !== undefined
+      ? Math.max(1, Math.round(latencyMs / 1000))
+      : elapsedSec;
+
+  const headerLabel = isStreaming
+    ? `Đang thực hiện · ${displaySec}s`
+    : failedCount > 0
+      ? `Đã xử lý trong ${displaySec}s (${doneCount}/${tasks.length} hoàn thành, ${failedCount} lỗi)`
+      : `Đã xử lý trong ${displaySec}s`;
+
+  const footerText =
+    activeSteps.length > 1
+      ? `Đang chạy song song ${activeSteps.length} tác vụ · ${displaySec}s`
+      : activeSteps.length === 1
+        ? `${activeSteps[0].title} · ${displaySec}s`
+        : null;
+
+  return (
+    <div className="mb-3 space-y-2">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+      >
+        <span>{headerLabel}</span>
+        {expanded ? (
+          <ChevronDown className="h-3.5 w-3.5" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      {expanded && (
+        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3">
+          <ul className="space-y-2">
+            {tasks.map((task) => {
+              const durationLabel =
+                typeof task.durationMs === "number"
+                  ? `${(task.durationMs / 1000).toFixed(1)}s`
+                  : null;
+              return (
+                <li
+                  key={task.id}
+                  className="flex items-start justify-between gap-3 text-[13px] leading-snug"
+                >
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    {task.status === "done" ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
+                    ) : task.status === "in_progress" ? (
+                      <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[var(--accent)]" />
+                    ) : task.status === "failed" ? (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+                    ) : (
+                      <Circle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]/45" />
+                    )}
+                    <div className="min-w-0">
+                      <span
+                        className={
+                          task.status === "in_progress"
+                            ? "font-medium text-[var(--ink-primary)]"
+                            : task.status === "done"
+                              ? "text-[var(--ink-secondary)]"
+                              : task.status === "failed"
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-[var(--ink-muted)]"
+                        }
+                      >
+                        {task.title}
+                      </span>
+                      {task.detail && (
+                        <p className="mt-0.5 break-words text-xs text-rose-600/85 dark:text-rose-400/85">
+                          {task.detail}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {durationLabel && (
+                    <span className="shrink-0 tabular-nums text-[11px] text-[var(--ink-muted)]">
+                      {durationLabel}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {isStreaming && footerText && (
+        <p className="text-xs text-[var(--ink-muted)]">{footerText}</p>
+      )}
+    </div>
+  );
+}
 
 export const MessageItem = memo(function MessageItem({
   message,
@@ -300,10 +431,19 @@ export const MessageItem = memo(function MessageItem({
 
   // Assistant turn
   const latencyLabel = formatLatency(message.latencyMs);
+  const hasTasks = Boolean(message.tasks && message.tasks.length > 0);
   const showSkeleton =
-    isStreaming && !message.content && !message.reasoning && !message.error;
+    isStreaming &&
+    !message.content &&
+    !message.reasoning &&
+    !hasTasks &&
+    !message.error;
   const wasAbortedEmpty =
-    !isStreaming && !message.content && !message.reasoning && !message.error;
+    !isStreaming &&
+    !message.content &&
+    !message.reasoning &&
+    !hasTasks &&
+    !message.error;
 
   return (
     <div className="group flex items-start gap-3 sm:gap-3.5">
@@ -312,6 +452,16 @@ export const MessageItem = memo(function MessageItem({
       </div>
 
       <div className="min-w-0 flex-1 pt-0.5">
+        {/* Live task checklist card for parallel multi-file mode */}
+        {hasTasks && message.tasks && (
+          <TaskChecklistCard
+            tasks={message.tasks}
+            isStreaming={isStreaming}
+            latencyMs={message.latencyMs}
+            createdAt={message.createdAt}
+          />
+        )}
+
         {/* Collapsible reasoning panel */}
         {message.reasoning && (
           <div className="mb-3 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70">
