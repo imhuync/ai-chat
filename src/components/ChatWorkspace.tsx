@@ -2459,7 +2459,6 @@ export function ChatWorkspace({
               ) : isEmptyChat ? (
                 <WelcomeScreen
                   isConfigured={isConfigured}
-                  onSelectPrompt={(prompt) => handleSend(prompt, [])}
                   onOpenSettings={() => setSettingsOpen(true)}
                   composer={renderComposer(true)}
                 />

@@ -1,37 +1,14 @@
 "use client";
 
 import type { ReactNode } from "react";
-import {
-  ArrowRight,
-  BookOpen,
-  Code2,
-  PenLine,
-  PlugZap,
-  Table2,
-} from "lucide-react";
-import { STARTER_PROMPTS, type StarterIconName } from "@/lib/presets";
-
-function StarterIcon({ name }: { name: StarterIconName }) {
-  switch (name) {
-    case "code":
-      return <Code2 className="h-4 w-4 text-[var(--ink-secondary)]" />;
-    case "pen":
-      return <PenLine className="h-4 w-4 text-[var(--ink-secondary)]" />;
-    case "table":
-      return <Table2 className="h-4 w-4 text-[var(--ink-secondary)]" />;
-    case "book":
-      return <BookOpen className="h-4 w-4 text-[var(--ink-secondary)]" />;
-  }
-}
+import { ArrowRight, PlugZap } from "lucide-react";
 
 export function WelcomeScreen({
   isConfigured,
-  onSelectPrompt,
   onOpenSettings,
   composer,
 }: {
   isConfigured: boolean;
-  onSelectPrompt: (prompt: string) => void;
   onOpenSettings: () => void;
   composer?: ReactNode;
 }) {
@@ -66,29 +43,6 @@ export function WelcomeScreen({
       )}
 
       {composer && <div className="mt-6 w-full">{composer}</div>}
-
-      <div className="mt-5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-        {STARTER_PROMPTS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSelectPrompt(item.prompt)}
-            className="group flex cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-left transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]"
-          >
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] transition-colors group-hover:bg-[var(--surface-hover)]">
-              <StarterIcon name={item.icon} />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                {item.title}
-              </div>
-              <div className="truncate text-[11px] text-[var(--ink-muted)]">
-                {item.subtitle}
-              </div>
-            </div>
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
