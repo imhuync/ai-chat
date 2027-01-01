@@ -24,8 +24,11 @@ import {
   saveApiConfig,
 } from "@/lib/storage";
 import {
+  clearAccountCacheAsync,
   clearConversationsAsync,
+  loadAccountCacheAsync,
   loadConversationsAsync,
+  saveAccountCacheAsync,
   saveConversationsAsync,
 } from "@/lib/db";
 import { extractLibraryItems } from "@/lib/library";
@@ -91,11 +94,13 @@ export function ChatWorkspace() {
   );
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [focusTrigger, setFocusTrigger] = useState(0);
+  const [scrollTrigger, setScrollTrigger] = useState(0);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
   const userRef = useRef<AuthUser | null>(null);
+  const activeIdRef = useRef<string | null>(null);
   const syncTimersRef = useRef<Map<string, number>>(new Map());
   const conversationsRef = useRef<Conversation[]>([]);
   const autoTitledIdsRef = useRef<Set<string>>(new Set());
@@ -104,6 +109,10 @@ export function ChatWorkspace() {
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
 
   useEffect(() => {
     conversationsRef.current = conversations;
@@ -160,10 +169,59 @@ export function ChatWorkspace() {
     [syncConversationToServer],
   );
 
-  // Hydrate auth session + server config + conversations in a single request
+  // Hydrate immediately from IndexedDB cache, then revalidate via /api/bootstrap
   useEffect(() => {
     let active = true;
+    let bootstrapDone = false;
+    let hydratedFromCache = false;
 
+    const pickActiveId = (
+      list: Conversation[],
+      preferredId: string | null,
+    ): string | null => {
+      if (preferredId && list.some((c) => c.id === preferredId)) {
+        return preferredId;
+      }
+      return list.length > 0 ? list[0].id : null;
+    };
+
+    const resolveAccountConfig = (
+      incomingConfig: ApiConfig | null | undefined,
+      resolvedServer: ServerConfigInfo,
+    ): ApiConfig => {
+      if (incomingConfig) return incomingConfig;
+      if (resolvedServer.hasServerBaseUrl) {
+        return {
+          ...DEFAULT_API_CONFIG,
+          mode: "server",
+          model: resolvedServer.defaultModel || "",
+        };
+      }
+      return DEFAULT_API_CONFIG;
+    };
+
+    // 1. Instant local cache hydration (stale-while-revalidate)
+    void loadAccountCacheAsync().then((snapshot) => {
+      if (!active || bootstrapDone || !snapshot) return;
+      hydratedFromCache = true;
+      setServerConfig(snapshot.serverConfig);
+      setUser(snapshot.user);
+      userRef.current = snapshot.user;
+      setConversations(snapshot.conversations);
+      const nextActiveId = pickActiveId(
+        snapshot.conversations,
+        snapshot.activeId,
+      );
+      setActiveId(nextActiveId);
+      activeIdRef.current = nextActiveId;
+      setApiConfig(
+        resolveAccountConfig(snapshot.apiConfig, snapshot.serverConfig),
+      );
+      setHydrated(true);
+      setScrollTrigger((n) => n + 1);
+    });
+
+    // 2. Network revalidation
     fetch("/api/bootstrap", { cache: "no-store" })
       .then((res) =>
         res.ok
@@ -178,6 +236,13 @@ export function ChatWorkspace() {
       .catch(() => null)
       .then(async (payload) => {
         if (!active) return;
+        bootstrapDone = true;
+
+        if (!payload) {
+          if (hydratedFromCache) return;
+          // Network error without cache -> fall back to guest local storage
+        }
+
         const resolvedServer = payload?.serverConfig ?? EMPTY_SERVER_CONFIG;
         if (payload?.serverConfig) setServerConfig(payload.serverConfig);
 
@@ -185,28 +250,55 @@ export function ChatWorkspace() {
         if (loggedInUser) {
           setUser(loggedInUser);
           userRef.current = loggedInUser;
+
           const accountConversations = Array.isArray(payload?.conversations)
             ? payload.conversations
             : [];
-          setConversations(accountConversations);
-          if (accountConversations.length > 0) {
-            setActiveId(accountConversations[0].id);
+          const hasLocalEdits =
+            Boolean(abortControllerRef.current) ||
+            syncTimersRef.current.size > 0;
+
+          const effectiveConversations = hasLocalEdits
+            ? conversationsRef.current
+            : accountConversations;
+
+          if (!hasLocalEdits) {
+            setConversations(accountConversations);
+            const nextActiveId = pickActiveId(
+              accountConversations,
+              activeIdRef.current,
+            );
+            setActiveId(nextActiveId);
+            activeIdRef.current = nextActiveId;
+            setScrollTrigger((n) => n + 1);
           }
-          if (payload?.apiConfig) {
-            setApiConfig(payload.apiConfig);
-          } else if (resolvedServer.hasServerBaseUrl) {
-            setApiConfig({
-              ...DEFAULT_API_CONFIG,
-              mode: "server",
-              model: resolvedServer.defaultModel || "",
-            });
-          } else {
-            setApiConfig(DEFAULT_API_CONFIG);
+
+          const nextApiConfig = resolveAccountConfig(
+            payload?.apiConfig,
+            resolvedServer,
+          );
+          if (!hasLocalEdits) {
+            setApiConfig(nextApiConfig);
           }
+
+          void saveAccountCacheAsync({
+            user: loggedInUser,
+            conversations: effectiveConversations,
+            apiConfig: payload?.apiConfig ?? nextApiConfig,
+            serverConfig: resolvedServer,
+            activeId: activeIdRef.current,
+            cachedAt: Date.now(),
+          });
           return;
         }
 
-        // Guest mode: IndexedDB + localStorage
+        // Confirmed logged out (or no network + no cache): clear account cache & load guest mode
+        if (payload) {
+          void clearAccountCacheAsync();
+          setUser(null);
+          userRef.current = null;
+        }
+
         const storedConfig = loadApiConfig();
         if (storedConfig) {
           setApiConfig(
@@ -232,6 +324,8 @@ export function ChatWorkspace() {
             (a, b) => b.updatedAt - a.updatedAt,
           )[0];
           setActiveId(latest.id);
+          activeIdRef.current = latest.id;
+          setScrollTrigger((n) => n + 1);
         }
       })
       .finally(() => {
@@ -242,6 +336,31 @@ export function ChatWorkspace() {
       active = false;
     };
   }, []);
+
+  // Persist signed-in account cache to IndexedDB for instant reloads
+  useEffect(() => {
+    if (!hydrated || !user) return;
+    const delay = streamingMessageId ? 250 : 150;
+    const timer = window.setTimeout(() => {
+      void saveAccountCacheAsync({
+        user,
+        conversations,
+        apiConfig,
+        serverConfig,
+        activeId,
+        cachedAt: Date.now(),
+      });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeId,
+    apiConfig,
+    conversations,
+    hydrated,
+    serverConfig,
+    streamingMessageId,
+    user,
+  ]);
 
   // Persist guest conversations to IndexedDB (only when logged out)
   useEffect(() => {
@@ -328,6 +447,32 @@ export function ChatWorkspace() {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [activeConversation?.messages, streamingMessageId]);
+
+  // Snap to bottom reliably whenever opening or switching conversations
+  useEffect(() => {
+    if (!hydrated || activeView !== "chat" || !activeId) return;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+
+    const snap = () => {
+      const el = scrollContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    };
+
+    snap();
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      snap();
+      raf2 = window.requestAnimationFrame(snap);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [activeId, activeView, hydrated, scrollTrigger]);
 
   const stopStreaming = useCallback(() => {
     if (abortControllerRef.current) {
@@ -448,6 +593,7 @@ export function ChatWorkspace() {
     }
     userRef.current = null;
     setUser(null);
+    void clearAccountCacheAsync();
     setFetchedModels([]);
     setModelsError(null);
     setActiveId(null);
@@ -1020,11 +1166,12 @@ export function ChatWorkspace() {
   const handleSelectConversation = useCallback(
     (id: string) => {
       setActiveView("chat");
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+      setScrollTrigger((n) => n + 1);
       if (id === activeId) return;
       stopStreaming();
       setActiveId(id);
-      isNearBottomRef.current = true;
-      setShowScrollBottom(false);
     },
     [activeId, stopStreaming],
   );

@@ -1,4 +1,9 @@
-import type { Conversation } from "@/types/chat";
+import type {
+  ApiConfig,
+  AuthUser,
+  Conversation,
+  ServerConfigInfo,
+} from "@/types/chat";
 import {
   STORAGE_KEYS,
   loadConversations as loadLegacyConversations,
@@ -9,6 +14,16 @@ const DB_NAME = "ai-chat-db";
 const DB_VERSION = 1;
 const STORE_NAME = "kv";
 const CONVERSATIONS_KEY = "conversations";
+const ACCOUNT_CACHE_KEY = "account-cache-v1";
+
+export interface AccountCacheSnapshot {
+  user: AuthUser;
+  conversations: Conversation[];
+  apiConfig: ApiConfig | null;
+  serverConfig: ServerConfigInfo;
+  activeId: string | null;
+  cachedAt: number;
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -148,5 +163,63 @@ export async function clearConversationsAsync(): Promise<void> {
     window.localStorage.removeItem(STORAGE_KEYS.conversations);
   } catch {
     // Ignore localStorage errors
+  }
+}
+
+export async function loadAccountCacheAsync(): Promise<AccountCacheSnapshot | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = await idbGet<unknown>(ACCOUNT_CACHE_KEY);
+    if (!raw || typeof raw !== "object") return null;
+    const candidate = raw as Partial<AccountCacheSnapshot>;
+    if (
+      !candidate.user ||
+      typeof candidate.user !== "object" ||
+      typeof candidate.user.id !== "string" ||
+      !candidate.user.id
+    ) {
+      return null;
+    }
+    if (!isValidConversationList(candidate.conversations)) {
+      return null;
+    }
+    return {
+      user: candidate.user,
+      conversations: candidate.conversations,
+      apiConfig: candidate.apiConfig ?? null,
+      serverConfig: candidate.serverConfig ?? {
+        hasServerApiKey: false,
+        hasServerBaseUrl: false,
+        defaultModel: "",
+        providerName: "Deploy Portal",
+        baseUrlHost: null,
+      },
+      activeId:
+        typeof candidate.activeId === "string" ? candidate.activeId : null,
+      cachedAt:
+        typeof candidate.cachedAt === "number" ? candidate.cachedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAccountCacheAsync(
+  snapshot: AccountCacheSnapshot,
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    await idbSet(ACCOUNT_CACHE_KEY, snapshot);
+  } catch {
+    // Ignore IndexedDB errors
+  }
+}
+
+export async function clearAccountCacheAsync(): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    await idbDelete(ACCOUNT_CACHE_KEY);
+  } catch {
+    // Ignore IndexedDB errors
   }
 }
