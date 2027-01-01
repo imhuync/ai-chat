@@ -28,6 +28,7 @@ import {
   loadConversationsAsync,
   saveConversationsAsync,
 } from "@/lib/db";
+import { extractLibraryItems } from "@/lib/library";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 import { WelcomeScreen } from "./WelcomeScreen";
@@ -35,6 +36,7 @@ import { MessageItem } from "./MessageItem";
 import { ChatComposer } from "./ChatComposer";
 import { SettingsModal } from "./SettingsModal";
 import { AuthModal } from "./AuthModal";
+import { LibraryView } from "./LibraryView";
 
 const EMPTY_SERVER_CONFIG: ServerConfigInfo = {
   hasServerApiKey: false,
@@ -74,6 +76,7 @@ export function ChatWorkspace() {
   >(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<"chat" | "library">("chat");
   const [apiConfig, setApiConfig] = useState<ApiConfig>(DEFAULT_API_CONFIG);
   const [serverConfig, setServerConfig] =
     useState<ServerConfigInfo>(EMPTY_SERVER_CONFIG);
@@ -264,6 +267,12 @@ export function ChatWorkspace() {
     [conversations, activeId],
   );
 
+  const libraryData = useMemo(
+    () => extractLibraryItems(conversations),
+    [conversations],
+  );
+  const libraryCount = libraryData.documents.length + libraryData.media.length;
+
   const isConfigured = useMemo(() => {
     if (apiConfig.mode === "server") {
       return serverConfig.hasServerBaseUrl;
@@ -329,6 +338,7 @@ export function ChatWorkspace() {
 
   const handleNewChat = useCallback(() => {
     stopStreaming();
+    setActiveView("chat");
     setActiveId(null);
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
@@ -1009,6 +1019,7 @@ export function ChatWorkspace() {
 
   const handleSelectConversation = useCallback(
     (id: string) => {
+      setActiveView("chat");
       if (id === activeId) return;
       stopStreaming();
       setActiveId(id);
@@ -1051,6 +1062,9 @@ export function ChatWorkspace() {
         apiStatusLabel={apiStatusLabel}
         apiConfigured={isConfigured}
         onOpenSettings={() => setSettingsOpen(true)}
+        activeView={activeView}
+        onOpenLibrary={() => setActiveView("library")}
+        libraryCount={libraryCount}
         user={user}
         onOpenAuth={(mode) => setAuthModalMode(mode)}
         onLogout={() => void handleLogout()}
@@ -1068,7 +1082,7 @@ export function ChatWorkspace() {
           modelsLoading={modelsLoading}
           modelsError={modelsError}
           onRefreshModels={() => void handleRefreshModels()}
-          canExport={messages.length > 0}
+          canExport={activeView === "chat" && messages.length > 0}
           onExportMarkdown={() => {
             if (activeConversation) {
               exportConversationMarkdown(activeConversation);
@@ -1077,68 +1091,79 @@ export function ChatWorkspace() {
           isConfigured={isConfigured}
         />
 
-        {/* Scrollable chat canvas */}
-        <div
-          ref={scrollContainerRef}
-          onScroll={handleScroll}
-          className="chat-scroll flex flex-1 flex-col overflow-y-auto"
-        >
-          {!hydrated ? (
-            <div className="flex flex-1 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-muted)]" />
-            </div>
-          ) : messages.length === 0 ? (
-            <WelcomeScreen
-              isConfigured={isConfigured}
-              onSelectPrompt={(prompt) => handleSend(prompt, [])}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
-          ) : (
-            <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
-              {messages.map((msg) => (
-                <MessageItem
-                  key={msg.id}
-                  message={msg}
-                  isStreaming={msg.id === streamingMessageId}
-                  onRegenerate={
-                    msg.role === "assistant" && !isStreaming
-                      ? () => handleRegenerate(msg.id)
-                      : undefined
-                  }
-                  onEditUserMessage={
-                    msg.role === "user" && !isStreaming
-                      ? handleEditUserMessage
-                      : undefined
-                  }
+        {activeView === "library" ? (
+          <LibraryView
+            documents={libraryData.documents}
+            media={libraryData.media}
+            onOpenConversation={handleSelectConversation}
+            onNewChat={handleNewChat}
+          />
+        ) : (
+          <>
+            {/* Scrollable chat canvas */}
+            <div
+              ref={scrollContainerRef}
+              onScroll={handleScroll}
+              className="chat-scroll flex flex-1 flex-col overflow-y-auto"
+            >
+              {!hydrated ? (
+                <div className="flex flex-1 items-center justify-center">
+                  <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-muted)]" />
+                </div>
+              ) : messages.length === 0 ? (
+                <WelcomeScreen
+                  isConfigured={isConfigured}
+                  onSelectPrompt={(prompt) => handleSend(prompt, [])}
                   onOpenSettings={() => setSettingsOpen(true)}
                 />
-              ))}
-              <div className="h-2" />
+              ) : (
+                <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
+                  {messages.map((msg) => (
+                    <MessageItem
+                      key={msg.id}
+                      message={msg}
+                      isStreaming={msg.id === streamingMessageId}
+                      onRegenerate={
+                        msg.role === "assistant" && !isStreaming
+                          ? () => handleRegenerate(msg.id)
+                          : undefined
+                      }
+                      onEditUserMessage={
+                        msg.role === "user" && !isStreaming
+                          ? handleEditUserMessage
+                          : undefined
+                      }
+                      onOpenSettings={() => setSettingsOpen(true)}
+                    />
+                  ))}
+                  <div className="h-2" />
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        {/* Scroll-to-bottom floating action button */}
-        {showScrollBottom && messages.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              isNearBottomRef.current = true;
-              scrollToBottom("smooth");
-            }}
-            aria-label="Cuộn xuống cuối"
-            className="absolute bottom-[112px] left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <ArrowDown className="h-4 w-4" />
-          </button>
+            {/* Scroll-to-bottom floating action button */}
+            {showScrollBottom && messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  isNearBottomRef.current = true;
+                  scrollToBottom("smooth");
+                }}
+                aria-label="Cuộn xuống cuối"
+                className="absolute bottom-[112px] left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--ink-secondary)] shadow-[var(--shadow-popover)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <ArrowDown className="h-4 w-4" />
+              </button>
+            )}
+
+            <ChatComposer
+              isStreaming={isStreaming}
+              onSend={handleSend}
+              onStop={stopStreaming}
+              focusTrigger={focusTrigger}
+            />
+          </>
         )}
-
-        <ChatComposer
-          isStreaming={isStreaming}
-          onSend={handleSend}
-          onStop={stopStreaming}
-          focusTrigger={focusTrigger}
-        />
       </main>
 
       <SettingsModal

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  LayoutGrid,
   LogOut,
   Monitor,
   Moon,
@@ -95,6 +96,9 @@ export function Sidebar({
   apiStatusLabel,
   apiConfigured,
   onOpenSettings,
+  activeView,
+  onOpenLibrary,
+  libraryCount,
   user,
   onOpenAuth,
   onLogout,
@@ -113,6 +117,9 @@ export function Sidebar({
   apiStatusLabel: string;
   apiConfigured: boolean;
   onOpenSettings: () => void;
+  activeView: "chat" | "library";
+  onOpenLibrary: () => void;
+  libraryCount: number;
   user: AuthUser | null;
   onOpenAuth: (mode: "login" | "register") => void;
   onLogout: () => void;
@@ -186,8 +193,8 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* New Chat button */}
-      <div className="px-3 pb-2.5">
+      {/* New Chat & Library navigation */}
+      <div className="space-y-1.5 px-3 pb-2.5">
         <button
           type="button"
           onClick={() => {
@@ -198,6 +205,29 @@ export function Sidebar({
         >
           <Plus className="h-4 w-4 text-[var(--accent)]" />
           <span>Cuộc trò chuyện mới</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onOpenLibrary();
+            if (mobileOpen) onCloseMobile();
+          }}
+          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] transition-colors ${
+            activeView === "library"
+              ? "bg-[var(--surface-hover)] font-medium text-[var(--ink-primary)]"
+              : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <LayoutGrid className="h-4 w-4" />
+            <span>Thư viện</span>
+          </span>
+          {libraryCount > 0 && (
+            <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
+              {libraryCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -248,7 +278,7 @@ export function Sidebar({
                 </div>
                 <ul className="space-y-0.5">
                   {group.items.map((conv) => {
-                    const isActive = conv.id === activeId;
+                    const isActive = activeView === "chat" && conv.id === activeId;
                     const isEditing = conv.id === editingId;
                     const isConfirmingDelete = conv.id === confirmDeleteId;
 
