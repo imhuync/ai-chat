@@ -149,10 +149,17 @@ export function ChatComposer({
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const res = await fetch("/api/parse-file", {
-        method: "POST",
-        body: formData,
-      });
+      const dataUrlPromise =
+        file.size <= 4 * 1024 * 1024
+          ? readFileAsDataUrl(file).catch(() => undefined)
+          : Promise.resolve(undefined);
+      const [res, dataUrl] = await Promise.all([
+        fetch("/api/parse-file", {
+          method: "POST",
+          body: formData,
+        }),
+        dataUrlPromise,
+      ]);
       const data = (await res.json()) as {
         name?: string;
         mimeType?: string;
@@ -175,6 +182,7 @@ export function ChatComposer({
           name: data.name || file.name,
           mimeType: data.mimeType || file.type || "application/octet-stream",
           kind: "document",
+          dataUrl,
           textContent: data.textContent,
           summary: data.summary,
           truncated: data.truncated,

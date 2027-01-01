@@ -21,9 +21,9 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { ChatMessage, ChatTaskStep } from "@/types/chat";
+import type { ChatMessage, ChatTaskStep, MessageAttachment } from "@/types/chat";
 import { formatFileSize, formatLatency } from "@/lib/api-utils";
-import { parseMessageSegments } from "@/lib/file-blocks";
+import { isBinaryGeneratedFile, parseMessageSegments } from "@/lib/file-blocks";
 import { triggerBlobDownload } from "@/lib/library";
 import { AttachmentIcon } from "./AttachmentIcon";
 import { BrandMark } from "./BrandMark";
@@ -173,6 +173,8 @@ export const MessageItem = memo(function MessageItem({
   onOpenSettings: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [downloadingAttId, setDownloadingAttId] = useState<string | null>(null);
+  const [downloadedAttId, setDownloadedAttId] = useState<string | null>(null);
   const [bundlingZip, setBundlingZip] = useState(false);
   const [bundledZip, setBundledZip] = useState(false);
   const [bundleError, setBundleError] = useState<string | null>(null);
@@ -181,10 +183,59 @@ export const MessageItem = memo(function MessageItem({
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const [userExpanded, setUserExpanded] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{
+    id?: string;
     src: string;
     name: string;
   } | null>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleDownloadAttachment = async (att: MessageAttachment) => {
+    if (downloadingAttId) return;
+    setDownloadingAttId(att.id);
+    try {
+      if (att.dataUrl) {
+        const res = await fetch(att.dataUrl);
+        const blob = await res.blob();
+        triggerBlobDownload(blob, att.name);
+      } else if (att.textContent !== undefined) {
+        if (isBinaryGeneratedFile(att.name)) {
+          try {
+            const res = await fetch("/api/generate-file", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: att.name,
+                content: att.textContent,
+              }),
+            });
+            if (res.ok) {
+              const blob = await res.blob();
+              triggerBlobDownload(blob, att.name);
+              setDownloadedAttId(att.id);
+              window.setTimeout(() => {
+                setDownloadedAttId((cur) => (cur === att.id ? null : cur));
+              }, 2000);
+              return;
+            }
+          } catch {
+            // Fallback to text download below
+          }
+        }
+        const blob = new Blob([att.textContent], {
+          type: att.mimeType || "text/plain;charset=utf-8",
+        });
+        triggerBlobDownload(blob, att.name);
+      } else {
+        return;
+      }
+      setDownloadedAttId(att.id);
+      window.setTimeout(() => {
+        setDownloadedAttId((cur) => (cur === att.id ? null : cur));
+      }, 2000);
+    } finally {
+      setDownloadingAttId((cur) => (cur === att.id ? null : cur));
+    }
+  };
 
   useEffect(() => {
     if (!lightboxImage) return;
@@ -288,24 +339,57 @@ export const MessageItem = memo(function MessageItem({
         {attachments.length > 0 && (
           <div className="mb-2 flex max-w-[88%] flex-wrap justify-end gap-2 sm:max-w-[78%]">
             {attachments.map((att) => {
+              const isDownloading = downloadingAttId === att.id;
+              const isDownloaded = downloadedAttId === att.id;
+              const canDownload = Boolean(
+                att.dataUrl || att.textContent !== undefined,
+              );
+
               if (att.kind === "image" && att.dataUrl) {
                 return (
-                  <button
+                  <div
                     key={att.id}
-                    type="button"
-                    onClick={() =>
-                      setLightboxImage({ src: att.dataUrl!, name: att.name })
-                    }
-                    aria-label={`Xem phóng to ảnh ${att.name}`}
-                    className="cursor-zoom-in overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] transition-opacity hover:opacity-95"
+                    className="group/img relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]"
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={att.dataUrl}
-                      alt={att.name}
-                      className="min-h-14 min-w-14 max-h-52 max-w-[260px] object-cover"
-                    />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          id: att.id,
+                          src: att.dataUrl!,
+                          name: att.name,
+                        })
+                      }
+                      aria-label={`Xem phóng to ảnh ${att.name}`}
+                      className="block cursor-zoom-in transition-opacity hover:opacity-95"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="min-h-14 min-w-14 max-h-52 max-w-[260px] object-cover"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDownloadAttachment(att);
+                      }}
+                      disabled={isDownloading}
+                      aria-label={`Tải xuống ảnh ${att.name}`}
+                      title="Tải xuống"
+                      className="absolute right-2 top-2 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-sm transition-opacity hover:bg-black/75 group-hover/img:opacity-100 group-focus-within/img:opacity-100"
+                    >
+                      {isDownloading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isDownloaded ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-300" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
                 );
               }
               if (att.kind === "audio" && att.dataUrl) {
@@ -314,18 +398,36 @@ export const MessageItem = memo(function MessageItem({
                     key={att.id}
                     className="flex flex-col gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2 text-xs text-[var(--ink-primary)]"
                   >
-                    <div className="flex items-center gap-2">
-                      <AttachmentIcon
-                        name={att.name}
-                        kind={att.kind}
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
-                      />
-                      <span className="max-w-[180px] truncate font-medium">
-                        {att.name}
-                      </span>
-                      <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
-                        {formatFileSize(att.size)}
-                      </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <AttachmentIcon
+                          name={att.name}
+                          kind={att.kind}
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]"
+                        />
+                        <span className="max-w-[180px] truncate font-medium">
+                          {att.name}
+                        </span>
+                        <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                          {formatFileSize(att.size)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadAttachment(att)}
+                        disabled={isDownloading}
+                        aria-label={`Tải xuống ${att.name}`}
+                        title="Tải xuống"
+                        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        {isDownloading ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isDownloaded ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                     </div>
                     <audio
                       controls
@@ -357,6 +459,24 @@ export const MessageItem = memo(function MessageItem({
                   <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                     {formatFileSize(att.size)}
                   </span>
+                  {canDownload && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAttachment(att)}
+                      disabled={isDownloading}
+                      aria-label={`Tải xuống ${att.name}`}
+                      title="Tải xuống"
+                      className="ml-0.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {isDownloading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isDownloaded ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -371,14 +491,38 @@ export const MessageItem = memo(function MessageItem({
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
             onClick={() => setLightboxImage(null)}
           >
-            <button
-              type="button"
-              onClick={() => setLightboxImage(null)}
-              aria-label="Đóng xem ảnh"
-              className="fixed right-4 top-4 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="fixed right-4 top-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const found = attachments.find(
+                    (a) => a.id === lightboxImage.id,
+                  );
+                  if (found) {
+                    void handleDownloadAttachment(found);
+                  } else {
+                    void fetch(lightboxImage.src)
+                      .then((r) => r.blob())
+                      .then((blob) =>
+                        triggerBlobDownload(blob, lightboxImage.name),
+                      );
+                  }
+                }}
+                aria-label={`Tải xuống ảnh ${lightboxImage.name}`}
+                title="Tải xuống"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+              >
+                <Download className="h-4.5 w-4.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Đóng xem ảnh"
+                className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
             <div
               className="flex max-h-[90vh] max-w-[92vw] flex-col items-center gap-2"
               onClick={(e) => e.stopPropagation()}

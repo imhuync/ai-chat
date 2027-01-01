@@ -11,6 +11,7 @@ export interface LibraryDocumentItem {
   name: string;
   title?: string;
   extension: string;
+  dataUrl?: string;
   content?: string;
   mimeType?: string;
   size?: number;
@@ -99,6 +100,7 @@ export function extractLibraryItems(conversations: Conversation[]): LibraryData 
               name: att.name || "Tệp đính kèm",
               title: att.summary,
               extension: getFileExtension(att.name || ""),
+              dataUrl: att.dataUrl,
               content: att.textContent,
               mimeType: att.mimeType,
               size: att.size,

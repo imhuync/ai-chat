@@ -993,7 +993,9 @@ export function ChatWorkspace({
               .map((m) => ({
                 role: m.role,
                 content: m.content,
-                attachments: m.attachments,
+                attachments: m.attachments?.map((a) =>
+                  a.kind === "document" ? { ...a, dataUrl: undefined } : a,
+                ),
               })),
             model: modelToUse,
             temperature: apiConfig.temperature,

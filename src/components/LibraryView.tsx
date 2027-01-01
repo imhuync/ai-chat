@@ -124,11 +124,15 @@ export function LibraryView({
   const hasVisibleResults = showDocsSection || showMediaSection;
 
   const handleDownloadDoc = useCallback(async (item: LibraryDocumentItem) => {
-    if (item.content === undefined) return;
+    if (!item.dataUrl && item.content === undefined) return;
     setDownloadError(null);
     setDownloadingId(item.id);
     try {
-      if (item.isBinaryGenerated) {
+      if (item.dataUrl) {
+        const res = await fetch(item.dataUrl);
+        const blob = await res.blob();
+        triggerBlobDownload(blob, item.name);
+      } else if (item.isBinaryGenerated) {
         const res = await fetch("/api/generate-file", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -153,7 +157,8 @@ export function LibraryView({
         triggerBlobDownload(blob, item.name);
       } else {
         const isCsv = item.extension.toLowerCase() === "csv";
-        const payload = isCsv ? `\uFEFF${item.content}` : item.content;
+        const content = item.content ?? "";
+        const payload = isCsv ? `\uFEFF${content}` : content;
         const mime = item.mimeType || getMimeForExtension(item.extension);
         triggerBlobDownload(new Blob([payload], { type: mime }), item.name);
       }
@@ -443,7 +448,7 @@ export function LibraryView({
                               <Eye className="h-4 w-4" />
                             </button>
                           )}
-                          {doc.content !== undefined && (
+                          {(doc.dataUrl || doc.content !== undefined) && (
                             <button
                               type="button"
                               onClick={() => void handleDownloadDoc(doc)}
@@ -640,7 +645,7 @@ export function LibraryView({
                   <ArrowUpRight className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Mở cuộc trò chuyện</span>
                 </button>
-                {previewDoc.content !== undefined && (
+                {(previewDoc.dataUrl || previewDoc.content !== undefined) && (
                   <button
                     type="button"
                     onClick={() => void handleDownloadDoc(previewDoc)}
