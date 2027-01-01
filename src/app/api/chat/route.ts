@@ -13,7 +13,9 @@ import {
   type IncomingApiConfig,
 } from "@/lib/server-config";
 import { getUserConversation } from "@/lib/server-db";
-import type { MessageAttachment } from "@/types/chat";
+import { parseSlashCommand } from "@/lib/slash-commands";
+import { formatWebSearchPromptBlock, searchWeb } from "@/lib/web-search";
+import type { ChatTaskStep, MessageAttachment } from "@/types/chat";
 
 interface IncomingMessage {
   id?: string;
@@ -209,6 +211,7 @@ interface NormalizedUsage {
 function encodeNormalizedEvent(payload: {
   content?: string;
   reasoning?: string;
+  tasks?: ChatTaskStep[];
   usage?: NormalizedUsage;
 }): Uint8Array {
   return new TextEncoder().encode(`data: ${JSON.stringify(payload)}\n\n`);
@@ -378,12 +381,43 @@ export async function POST(req: Request) {
 
   const endpoint = resolveChatEndpoint(creds.baseUrl);
 
-  // Hybrid auto-parallel router: fast keyword pre-filter -> lightweight LLM decision
-  const latestUserMsg = [...rawMessages]
-    .reverse()
-    .find((m) => m && m.role === "user" && typeof m.content === "string");
-  const latestUserText = latestUserMsg?.content?.trim() || "";
-  if (mightNeedParallelGeneration(latestUserText)) {
+  // Hybrid auto-parallel router & /websearch integration
+  const latestUserIdx = (() => {
+    for (let i = rawMessages.length - 1; i >= 0; i--) {
+      const m = rawMessages[i];
+      if (m && m.role === "user" && typeof m.content === "string") return i;
+    }
+    return -1;
+  })();
+  const latestUserText =
+    latestUserIdx >= 0 ? rawMessages[latestUserIdx].content.trim() : "";
+
+  const parsedSlash = parseSlashCommand(latestUserText);
+  let effectiveSystemPrompt = body.systemPrompt;
+  let effectiveMessages = rawMessages;
+  let initialTasks: ChatTaskStep[] | null = null;
+
+  if (parsedSlash?.command === "/websearch" && parsedSlash.args) {
+    const webRes = await searchWeb(parsedSlash.args, 6);
+    const searchBlock = formatWebSearchPromptBlock(webRes);
+    effectiveSystemPrompt = body.systemPrompt?.trim()
+      ? `${body.systemPrompt.trim()}\n\n${searchBlock}`
+      : searchBlock;
+    effectiveMessages = rawMessages.map((msg, idx) =>
+      idx === latestUserIdx ? { ...msg, content: parsedSlash.args } : msg,
+    );
+    initialTasks = [
+      {
+        id: "websearch",
+        title: `Tìm kiếm web: ${parsedSlash.args.slice(0, 60)}${parsedSlash.args.length > 60 ? "…" : ""}`,
+        status: webRes.results.length > 0 ? "done" : "failed",
+        detail:
+          webRes.results.length > 0
+            ? `${webRes.results.length} nguồn (${webRes.provider})`
+            : webRes.error || "Không tìm thấy nguồn",
+      },
+    ];
+  } else if (mightNeedParallelGeneration(latestUserText)) {
     const shouldParallel = await decideAutoParallel({
       endpoint,
       headers: creds.headers,
@@ -398,7 +432,10 @@ export async function POST(req: Request) {
 
   const payload: Record<string, unknown> = {
     model,
-    messages: await formatMessagesForOpenAI(rawMessages, body.systemPrompt),
+    messages: await formatMessagesForOpenAI(
+      effectiveMessages,
+      effectiveSystemPrompt,
+    ),
     stream: true,
     stream_options: { include_usage: true },
   };
@@ -500,6 +537,9 @@ export async function POST(req: Request) {
       const usage = extractUsageFromChunk(json);
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
+          if (initialTasks) {
+            controller.enqueue(encodeNormalizedEvent({ tasks: initialTasks }));
+          }
           if (delta.content || delta.reasoning) {
             controller.enqueue(encodeNormalizedEvent(delta));
           }
@@ -584,6 +624,9 @@ export async function POST(req: Request) {
       };
 
       try {
+        if (initialTasks) {
+          controller.enqueue(encodeNormalizedEvent({ tasks: initialTasks }));
+        }
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;

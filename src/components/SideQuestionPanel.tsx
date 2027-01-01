@@ -28,6 +28,7 @@ function sanitizeOutgoing(m: ChatMessage) {
 export function SideQuestionPanel({
   sessionKey,
   quotedText,
+  initialPrompt,
   parentMessages,
   currentModel,
   fetchedModels,
@@ -38,7 +39,8 @@ export function SideQuestionPanel({
   onOpenSettings,
 }: {
   sessionKey: number;
-  quotedText: string;
+  quotedText?: string;
+  initialPrompt?: string;
   parentMessages: ChatMessage[];
   currentModel: string;
   fetchedModels: ModelInfo[];
@@ -65,6 +67,7 @@ export function SideQuestionPanel({
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sideMessagesRef = useRef<ChatMessage[]>([]);
+  const sentInitialPromptKeyRef = useRef<number | null>(null);
 
   useEffect(() => {
     sideMessagesRef.current = sideMessages;
@@ -102,8 +105,12 @@ export function SideQuestionPanel({
     el.scrollTop = el.scrollHeight;
   }, [sideMessages]);
 
+  const hasQuote = Boolean(quotedText?.trim());
+  const normalizedQuote = quotedText?.trim() ?? "";
   const isStreaming = streamingId !== null;
-  const isLongQuote = quotedText.length > 200 || quotedText.split("\n").length > 4;
+  const isLongQuote =
+    hasQuote &&
+    (normalizedQuote.length > 200 || normalizedQuote.split("\n").length > 4);
 
   const updateAssistant = useCallback(
     (id: string, updater: (msg: ChatMessage) => ChatMessage) => {
@@ -133,7 +140,9 @@ export function SideQuestionPanel({
 
       const sideInstruction = [
         apiConfig.systemPrompt?.trim(),
-        `Người dùng đang mở một câu hỏi phụ (Side Question) tách khỏi luồng chính, tập trung vào đoạn được trích dẫn dưới đây. Hãy trả lời ngắn gọn, trực diện và bám sát ngữ cảnh đoạn trích:\n"""\n${quotedText}\n"""`,
+        hasQuote
+          ? `Người dùng đang mở một câu hỏi phụ (Side Question) tách khỏi luồng chính, tập trung vào đoạn được trích dẫn dưới đây. Hãy trả lời ngắn gọn, trực diện và bám sát ngữ cảnh đoạn trích:\n"""\n${normalizedQuote}\n"""`
+          : "Người dùng đang mở một câu hỏi phụ (Side Question) tách khỏi luồng chat chính. Hãy trả lời ngắn gọn, trực diện và bám sát ngữ cảnh hội thoại.",
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -274,8 +283,9 @@ export function SideQuestionPanel({
     },
     [
       apiConfig,
+      hasQuote,
+      normalizedQuote,
       parentMessages,
-      quotedText,
       sideEffort,
       sideModel,
       updateAssistant,
@@ -355,7 +365,18 @@ export function SideQuestionPanel({
     [stopStream],
   );
 
-  const singleLinePreview = quotedText.replace(/\s+/g, " ").trim();
+  useEffect(() => {
+    if (!initialPrompt?.trim()) return;
+    if (sentInitialPromptKeyRef.current === sessionKey) return;
+    sentInitialPromptKeyRef.current = sessionKey;
+    const trimmed = initialPrompt.trim();
+    const timer = window.setTimeout(() => {
+      handleSend(trimmed, []);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [initialPrompt, sessionKey, handleSend]);
+
+  const singleLinePreview = normalizedQuote.replace(/\s+/g, " ").trim();
 
   return (
     <aside
@@ -368,12 +389,14 @@ export function SideQuestionPanel({
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
             Side Question
           </h2>
-          <p
-            title={quotedText}
-            className="truncate text-[11px] text-[var(--ink-muted)]"
-          >
-            {singleLinePreview}
-          </p>
+          {hasQuote && (
+            <p
+              title={normalizedQuote}
+              className="truncate text-[11px] text-[var(--ink-muted)]"
+            >
+              {singleLinePreview}
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -391,46 +414,50 @@ export function SideQuestionPanel({
         ref={scrollRef}
         className="chat-scroll flex-1 space-y-5 overflow-y-auto px-4 py-4"
       >
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70 px-3 py-2.5">
-          <div className="flex items-start gap-2">
-            <span
-              aria-hidden="true"
-              className="mt-0.5 shrink-0 font-serif text-base leading-none text-sky-500 dark:text-sky-400"
-            >
-              &ldquo;
-            </span>
-            <p
-              className={`min-w-0 flex-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--ink-secondary)] ${
-                !quoteExpanded && isLongQuote ? "line-clamp-4" : ""
-              }`}
-            >
-              {quotedText}
-            </p>
+        {hasQuote && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70 px-3 py-2.5">
+            <div className="flex items-start gap-2">
+              <span
+                aria-hidden="true"
+                className="mt-0.5 shrink-0 font-serif text-base leading-none text-sky-500 dark:text-sky-400"
+              >
+                &ldquo;
+              </span>
+              <p
+                className={`min-w-0 flex-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--ink-secondary)] ${
+                  !quoteExpanded && isLongQuote ? "line-clamp-4" : ""
+                }`}
+              >
+                {normalizedQuote}
+              </p>
+            </div>
+            {isLongQuote && (
+              <button
+                type="button"
+                onClick={() => setQuoteExpanded((v) => !v)}
+                className="mt-1.5 inline-flex cursor-pointer items-center gap-0.5 pl-4 text-[11px] font-medium text-sky-600 transition-colors hover:text-sky-500 dark:text-sky-400"
+              >
+                {quoteExpanded ? (
+                  <>
+                    <span>Thu gọn</span>
+                    <ChevronUp className="h-3 w-3" />
+                  </>
+                ) : (
+                  <>
+                    <span>Xem đầy đủ</span>
+                    <ChevronDown className="h-3 w-3" />
+                  </>
+                )}
+              </button>
+            )}
           </div>
-          {isLongQuote && (
-            <button
-              type="button"
-              onClick={() => setQuoteExpanded((v) => !v)}
-              className="mt-1.5 inline-flex cursor-pointer items-center gap-0.5 pl-4 text-[11px] font-medium text-sky-600 transition-colors hover:text-sky-500 dark:text-sky-400"
-            >
-              {quoteExpanded ? (
-                <>
-                  <span>Thu gọn</span>
-                  <ChevronUp className="h-3 w-3" />
-                </>
-              ) : (
-                <>
-                  <span>Xem đầy đủ</span>
-                  <ChevronDown className="h-3 w-3" />
-                </>
-              )}
-            </button>
-          )}
-        </div>
+        )}
 
         {sideMessages.length === 0 ? (
           <p className="!mt-2.5 text-center text-xs text-[var(--ink-muted)]">
-            Hỏi thêm về đoạn đã chọn mà không làm gián đoạn luồng chat chính.
+            {hasQuote
+              ? "Hỏi thêm về đoạn đã chọn mà không làm gián đoạn luồng chat chính."
+              : "Hỏi phụ mà không làm gián đoạn luồng chat chính."}
           </p>
         ) : (
           sideMessages.map((msg) => (

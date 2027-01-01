@@ -129,6 +129,10 @@ function moveCaretToEnd(el: HTMLElement) {
 }
 import { createId } from "@/lib/storage";
 import { formatFileSize } from "@/lib/api-utils";
+import {
+  filterSlashCommands,
+  type SlashCommandDef,
+} from "@/lib/slash-commands";
 import { AttachmentIcon } from "./AttachmentIcon";
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -249,6 +253,9 @@ export function ChatComposer({
   compact?: boolean;
 }) {
   const [hasContent, setHasContent] = useState(false);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const [popoverView, setPopoverView] = useState<"effort" | "models">("effort");
   const effortMenuRef = useRef<HTMLDivElement>(null);
@@ -282,10 +289,51 @@ export function ChatComposer({
         el.innerHTML = "";
       }
       setHasContent(false);
+      setSlashQuery(null);
+      setSlashDismissed(false);
+      setSlashActiveIndex(0);
       return;
     }
     setHasContent(true);
+
+    const rawText = (el.textContent ?? "").replace(/\u00a0/g, " ");
+    if (!hasQuote && /^\/[a-zA-Z0-9_-]*$/.test(rawText)) {
+      setSlashQuery(rawText);
+      setSlashDismissed(false);
+      setSlashActiveIndex(0);
+    } else {
+      setSlashQuery(null);
+    }
   }, []);
+
+  const slashMatches =
+    slashQuery !== null && !slashDismissed
+      ? filterSlashCommands(slashQuery, compact)
+      : [];
+
+  const selectSlashCommand = useCallback(
+    (cmd: SlashCommandDef) => {
+      const el = editorRef.current;
+      setSlashQuery(null);
+      setSlashDismissed(true);
+      setSlashActiveIndex(0);
+      if (!cmd.takesArgs) {
+        if (el) el.innerHTML = "";
+        lastRangeRef.current = null;
+        setHasContent(false);
+        setErrorMsg(null);
+        onSend(cmd.name, []);
+        return;
+      }
+      if (!el) return;
+      el.textContent = `${cmd.name} `;
+      el.focus();
+      moveCaretToEnd(el);
+      saveSelectionRange();
+      setHasContent(true);
+    },
+    [onSend, saveSelectionRange],
+  );
 
   useEffect(() => {
     if (!effortMenuOpen) return;
@@ -596,6 +644,9 @@ export function ChatComposer({
     }
     lastRangeRef.current = null;
     setHasContent(false);
+    setSlashQuery(null);
+    setSlashDismissed(false);
+    setSlashActiveIndex(0);
     setAttachments([]);
     setErrorMsg(null);
   };
@@ -670,12 +721,62 @@ export function ChatComposer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`rounded-[24px] border bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] transition-all ${
+        className={`relative rounded-[24px] border bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] transition-all ${
           isDragging
             ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-2 ring-[var(--accent)]/20"
             : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)]"
         }`}
       >
+        {/* Slash command autocomplete menu */}
+        {slashMatches.length > 0 && (
+          <div
+            role="listbox"
+            aria-label="Lệnh nhanh"
+            className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-[380px] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-1.5 shadow-[var(--shadow-popover)]"
+          >
+            <div className="px-2.5 pb-1 pt-1 text-[10px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+              Lệnh nhanh
+            </div>
+            <ul className="space-y-0.5">
+              {slashMatches.map((cmd, idx) => {
+                const active = idx === slashActiveIndex;
+                return (
+                  <li key={cmd.name}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setSlashActiveIndex(idx)}
+                      onClick={() => selectSlashCommand(cmd)}
+                      className={`flex w-full cursor-pointer items-start justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                        active
+                          ? "bg-[var(--surface-hover)]"
+                          : "hover:bg-[var(--surface-subtle)]"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
+                            {cmd.name}
+                          </span>
+                          {cmd.usage !== cmd.name && (
+                            <span className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+                              {cmd.usage.slice(cmd.name.length).trim()}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[var(--ink-secondary)]">
+                          {cmd.description}
+                        </p>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {/* Attachment & parsing previews */}
         {(attachments.length > 0 || parsingFiles.length > 0) && (
           <div className="flex flex-wrap gap-2 px-4 pt-3">
@@ -768,12 +869,34 @@ export function ChatComposer({
             onBlur={saveSelectionRange}
             onPaste={handlePaste}
             onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing &&
-                e.keyCode !== 229
-              ) {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (slashMatches.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSlashActiveIndex((i) => (i + 1) % slashMatches.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSlashActiveIndex(
+                    (i) => (i - 1 + slashMatches.length) % slashMatches.length,
+                  );
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSlashDismissed(true);
+                  return;
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                  e.preventDefault();
+                  const chosen =
+                    slashMatches[slashActiveIndex] ?? slashMatches[0];
+                  if (chosen) selectSlashCommand(chosen);
+                  return;
+                }
+              }
+              if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();
               }

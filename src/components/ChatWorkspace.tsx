@@ -22,6 +22,7 @@ import type {
 } from "@/types/chat";
 import { PROVIDER_PRESETS } from "@/lib/presets";
 import { extractHost, parseThinkTags } from "@/lib/api-utils";
+import { parseSlashCommand } from "@/lib/slash-commands";
 import {
   DEFAULT_API_CONFIG,
   clearAccountShellCache,
@@ -254,8 +255,13 @@ export function ChatWorkspace({
   } | null>(null);
   const [sideQuestion, setSideQuestion] = useState<{
     sessionKey: number;
-    quotedText: string;
+    quotedText?: string;
+    initialPrompt?: string;
   } | null>(null);
+  const canCompactRef = useRef(false);
+  const handleCompactRef = useRef<((mode: "direct" | "fork") => void) | null>(
+    null,
+  );
 
   useEffect(() => {
     setGreetingIndex(Math.floor(Math.random() * WELCOME_GREETINGS.length));
@@ -1668,6 +1674,56 @@ export function ChatWorkspace({
 
   const handleSend = useCallback(
     (text: string, attachments: MessageAttachment[]) => {
+      const parsedSlash = parseSlashCommand(text);
+      if (parsedSlash && attachments.length === 0) {
+        if (parsedSlash.command === "/btw") {
+          setSideQuestion({
+            sessionKey: Date.now(),
+            initialPrompt: parsedSlash.args || undefined,
+          });
+          return;
+        }
+        if (parsedSlash.command === "/compact") {
+          if (canCompactRef.current && handleCompactRef.current) {
+            handleCompactRef.current(
+              parsedSlash.args.toLowerCase() === "fork" ? "fork" : "direct",
+            );
+          } else {
+            setSyncError(
+              "Cần ít nhất 4 tin nhắn và không đang trả lời để nén hội thoại (/compact).",
+            );
+          }
+          return;
+        }
+        if (parsedSlash.command === "/new") {
+          handleNewChat();
+          return;
+        }
+        if (parsedSlash.command === "/export") {
+          const active = conversations.find((c) => c.id === activeId);
+          if (active && active.messages.length > 0) {
+            exportConversationMarkdown(active);
+          } else {
+            setSyncError("Chưa có tin nhắn nào để xuất Markdown.");
+          }
+          return;
+        }
+        if (parsedSlash.command === "/library") {
+          setActiveView("library");
+          return;
+        }
+        if (parsedSlash.command === "/settings") {
+          setSettingsOpen(true);
+          return;
+        }
+        if (parsedSlash.command === "/websearch" && !parsedSlash.args) {
+          setSyncError(
+            "Nhập từ khóa sau /websearch, ví dụ: /websearch giá vàng hôm nay",
+          );
+          return;
+        }
+      }
+
       const now = Date.now();
       const userMessage: ChatMessage = {
         id: createId(),
@@ -1780,6 +1836,7 @@ export function ChatWorkspace({
       activeId,
       conversations,
       currentModel,
+      handleNewChat,
       isConfigured,
       scheduleConversationSync,
       streamCompletion,
@@ -2344,6 +2401,11 @@ export function ChatWorkspace({
     !isStreaming &&
     isConfigured;
 
+  useEffect(() => {
+    canCompactRef.current = canCompact;
+    handleCompactRef.current = (mode) => void handleCompactConversation(mode);
+  }, [canCompact, handleCompactConversation]);
+
   const isEmptyChat = hydrated && messages.length === 0;
 
   return (
@@ -2577,6 +2639,7 @@ export function ChatWorkspace({
         <SideQuestionPanel
           sessionKey={sideQuestion.sessionKey}
           quotedText={sideQuestion.quotedText}
+          initialPrompt={sideQuestion.initialPrompt}
           parentMessages={messages}
           currentModel={currentModel}
           fetchedModels={fetchedModels}
