@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { Eye, EyeOff, Loader2, X } from "lucide-react";
-import type { AuthUser } from "@/types/chat";
+import type { ApiConfig, AuthUser, Conversation } from "@/types/chat";
 
 export function AuthModal({
   mode,
@@ -15,7 +15,11 @@ export function AuthModal({
   onClose: () => void;
   onSwitchMode: (next: "login" | "register") => void;
   guestConversationsCount: number;
-  onAuthSuccess: (user: AuthUser, importGuest: boolean) => Promise<void>;
+  onAuthSuccess: (
+    user: AuthUser,
+    importGuest: boolean,
+    preloaded?: { conversations?: Conversation[]; apiConfig?: ApiConfig | null },
+  ) => Promise<void>;
 }) {
   if (!mode) return null;
 
@@ -42,7 +46,11 @@ function AuthModalInner({
   onClose: () => void;
   onSwitchMode: (next: "login" | "register") => void;
   guestConversationsCount: number;
-  onAuthSuccess: (user: AuthUser, importGuest: boolean) => Promise<void>;
+  onAuthSuccess: (
+    user: AuthUser,
+    importGuest: boolean,
+    preloaded?: { conversations?: Conversation[]; apiConfig?: ApiConfig | null },
+  ) => Promise<void>;
 }) {
   const isRegister = mode === "register";
   const [name, setName] = useState("");
@@ -104,14 +112,30 @@ function AuthModalInner({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as { user?: AuthUser; error?: string };
+      const data = (await res.json()) as {
+        user?: AuthUser;
+        conversations?: Conversation[];
+        apiConfig?: ApiConfig | null;
+        error?: string;
+      };
 
       if (!res.ok || !data.user) {
         setError(data.error || "Không thể xác thực. Vui lòng thử lại.");
         return;
       }
 
-      await onAuthSuccess(data.user, guestConversationsCount > 0 && importGuest);
+      const preloaded =
+        data.conversations !== undefined
+          ? {
+              conversations: data.conversations,
+              apiConfig: data.apiConfig ?? null,
+            }
+          : undefined;
+      await onAuthSuccess(
+        data.user,
+        guestConversationsCount > 0 && importGuest,
+        preloaded,
+      );
       onClose();
     } catch {
       setError("Không thể kết nối tới máy chủ. Vui lòng thử lại.");

@@ -325,7 +325,6 @@ export async function createSession(input: {
   expiresAt: number;
 }): Promise<void> {
   const now = Date.now();
-  await pruneExpiredSessions();
 
   if (isPostgresConfigured()) {
     const pool = await getReadyPgPool();
@@ -333,13 +332,16 @@ export async function createSession(input: {
       "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4)",
       [input.tokenHash, input.userId, input.expiresAt, now],
     );
-    return;
+  } else {
+    const db = await getSqliteDb();
+    db.prepare(
+      "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    ).run(input.tokenHash, input.userId, input.expiresAt, now);
   }
 
-  const db = await getSqliteDb();
-  db.prepare(
-    "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-  ).run(input.tokenHash, input.userId, input.expiresAt, now);
+  if (Math.random() < 0.05) {
+    void pruneExpiredSessions().catch(() => {});
+  }
 }
 
 export async function getUserBySessionTokenHash(

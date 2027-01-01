@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, Loader2 } from "lucide-react";
 import type {
   ApiConfig,
   AuthUser,
@@ -157,37 +157,40 @@ export function ChatWorkspace() {
     [syncConversationToServer],
   );
 
-  // Hydrate auth session + server config + conversations
+  // Hydrate auth session + server config + conversations in a single request
   useEffect(() => {
     let active = true;
 
-    Promise.all([
-      fetch("/api/config", { cache: "no-store" })
-        .then((res) => (res.ok ? (res.json() as Promise<ServerConfigInfo>) : null))
-        .catch(() => null),
-      fetch("/api/auth/me", { cache: "no-store" })
-        .then((res) =>
-          res.ok ? (res.json() as Promise<{ user: AuthUser | null }>) : null,
-        )
-        .catch(() => null),
-    ])
-      .then(async ([info, me]) => {
+    fetch("/api/bootstrap", { cache: "no-store" })
+      .then((res) =>
+        res.ok
+          ? (res.json() as Promise<{
+              serverConfig?: ServerConfigInfo;
+              user?: AuthUser | null;
+              conversations?: Conversation[];
+              apiConfig?: ApiConfig | null;
+            }>)
+          : null,
+      )
+      .catch(() => null)
+      .then(async (payload) => {
         if (!active) return;
-        const resolvedServer = info ?? EMPTY_SERVER_CONFIG;
-        if (info) setServerConfig(info);
+        const resolvedServer = payload?.serverConfig ?? EMPTY_SERVER_CONFIG;
+        if (payload?.serverConfig) setServerConfig(payload.serverConfig);
 
-        const loggedInUser = me?.user ?? null;
+        const loggedInUser = payload?.user ?? null;
         if (loggedInUser) {
           setUser(loggedInUser);
           userRef.current = loggedInUser;
-          const accountData = await fetchAccountData();
-          if (!active) return;
-          setConversations(accountData.conversations);
-          if (accountData.conversations.length > 0) {
-            setActiveId(accountData.conversations[0].id);
+          const accountConversations = Array.isArray(payload?.conversations)
+            ? payload.conversations
+            : [];
+          setConversations(accountConversations);
+          if (accountConversations.length > 0) {
+            setActiveId(accountConversations[0].id);
           }
-          if (accountData.apiConfig) {
-            setApiConfig(accountData.apiConfig);
+          if (payload?.apiConfig) {
+            setApiConfig(payload.apiConfig);
           } else if (resolvedServer.hasServerBaseUrl) {
             setApiConfig({
               ...DEFAULT_API_CONFIG,
@@ -361,7 +364,11 @@ export function ChatWorkspace() {
   }, []);
 
   const handleAuthSuccess = useCallback(
-    async (loggedInUser: AuthUser, importGuest: boolean) => {
+    async (
+      loggedInUser: AuthUser,
+      importGuest: boolean,
+      preloaded?: { conversations?: Conversation[]; apiConfig?: ApiConfig | null },
+    ) => {
       stopStreaming();
       cancelAllSyncTimers();
 
@@ -373,7 +380,9 @@ export function ChatWorkspace() {
       setFetchedModels([]);
       setModelsError(null);
 
+      let didImport = false;
       if (importGuest && guestConversations.length > 0) {
+        didImport = true;
         try {
           await fetch("/api/conversations", {
             method: "PUT",
@@ -386,7 +395,14 @@ export function ChatWorkspace() {
         }
       }
 
-      const accountData = await fetchAccountData();
+      const accountData =
+        !didImport && preloaded?.conversations !== undefined
+          ? {
+              conversations: preloaded.conversations,
+              apiConfig: preloaded.apiConfig ?? null,
+            }
+          : await fetchAccountData();
+
       setConversations(accountData.conversations);
       setActiveId(
         accountData.conversations.length > 0
@@ -1067,7 +1083,11 @@ export function ChatWorkspace() {
           onScroll={handleScroll}
           className="chat-scroll flex flex-1 flex-col overflow-y-auto"
         >
-          {messages.length === 0 ? (
+          {!hydrated ? (
+            <div className="flex flex-1 items-center justify-center">
+              <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-muted)]" />
+            </div>
+          ) : messages.length === 0 ? (
             <WelcomeScreen
               isConfigured={isConfigured}
               onSelectPrompt={(prompt) => handleSend(prompt, [])}

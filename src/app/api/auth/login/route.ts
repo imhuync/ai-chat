@@ -6,7 +6,12 @@ import {
   hashSessionToken,
   verifyPassword,
 } from "@/lib/auth";
-import { createSession, findUserByEmail } from "@/lib/server-db";
+import {
+  createSession,
+  findUserByEmail,
+  getUserApiConfig,
+  listUserConversations,
+} from "@/lib/server-db";
 
 export async function POST(req: Request) {
   let body: { email?: string; password?: string };
@@ -39,11 +44,15 @@ export async function POST(req: Request) {
   }
 
   const token = generateSessionToken();
-  await createSession({
-    tokenHash: hashSessionToken(token),
-    userId: existing.id,
-    expiresAt: Date.now() + SESSION_TTL_MS,
-  });
+  const [, conversations, apiConfig] = await Promise.all([
+    createSession({
+      tokenHash: hashSessionToken(token),
+      userId: existing.id,
+      expiresAt: Date.now() + SESSION_TTL_MS,
+    }),
+    listUserConversations(existing.id),
+    getUserApiConfig(existing.id),
+  ]);
 
   const res = NextResponse.json({
     user: {
@@ -52,6 +61,8 @@ export async function POST(req: Request) {
       name: existing.name,
       createdAt: existing.created_at,
     },
+    conversations,
+    apiConfig,
   });
   attachSessionCookie(res, req, token);
   return res;
