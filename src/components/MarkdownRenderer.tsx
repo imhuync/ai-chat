@@ -4,7 +4,7 @@ import { memo, useCallback, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { Check, Copy, Download } from "lucide-react";
+import { Check, Copy, Download, Maximize2, Minimize2 } from "lucide-react";
 import { extensionForCodeLanguage } from "@/lib/file-blocks";
 
 function extractText(node: ReactNode): string {
@@ -29,9 +29,14 @@ function CodeBlock({
   children: ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   const match = /language-([^\s]+)/.exec(className || "");
   const language = match ? match[1].toLowerCase() : "code";
+
+  const rawText = extractText(children).replace(/\n$/, "");
+  const lineCount = rawText ? rawText.split("\n").length : 0;
+  const isLong = lineCount > 18;
 
   const handleCopy = useCallback(async () => {
     const raw = extractText(children).replace(/\n$/, "");
@@ -61,11 +66,39 @@ function CodeBlock({
 
   return (
     <div className="my-4 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-body)]">
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-code-header)] px-3.5 py-2">
-        <span className="font-mono text-xs font-medium text-[var(--ink-secondary)]">
-          {language}
-        </span>
-        <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-code-header)] px-3.5 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="font-mono text-xs font-medium text-[var(--ink-secondary)]">
+            {language}
+          </span>
+          {isLong && (
+            <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">
+              · {lineCount} dòng
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {isLong && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              aria-label={expanded ? "Thu gọn đoạn mã" : "Mở rộng đoạn mã"}
+              title={expanded ? "Thu gọn" : "Mở rộng toàn bộ"}
+            >
+              {expanded ? (
+                <>
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Thu gọn</span>
+                </>
+              ) : (
+                <>
+                  <Maximize2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Mở rộng</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleDownload}
@@ -98,7 +131,11 @@ function CodeBlock({
           </button>
         </div>
       </div>
-      <div className="chat-scroll overflow-x-auto p-4">
+      <div
+        className={`chat-scroll overflow-auto p-4 ${
+          expanded ? "" : "max-h-[420px]"
+        }`}
+      >
         <code
           className={`${className || ""} block whitespace-pre font-mono text-[13px] leading-[1.6]`}
         >
@@ -139,7 +176,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
               );
             }
             return (
-              <pre className="chat-scroll my-4 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-body)] p-4 font-mono text-[13px]">
+              <pre className="chat-scroll my-4 max-h-[420px] overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-code-body)] p-4 font-mono text-[13px]">
                 {children}
               </pre>
             );
@@ -159,7 +196,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           },
           table({ children }) {
             return (
-              <div className="chat-scroll my-4 overflow-x-auto rounded-xl border border-[var(--border-subtle)]">
+              <div className="chat-scroll my-4 max-h-[420px] overflow-auto rounded-xl border border-[var(--border-subtle)]">
                 <table className="w-full min-w-[420px] border-collapse text-left text-sm">
                   {children}
                 </table>
@@ -168,7 +205,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           },
           thead({ children }) {
             return (
-              <thead className="border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-primary)]">
+              <thead className="sticky top-0 z-10 border-b border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-primary)]">
                 {children}
               </thead>
             );

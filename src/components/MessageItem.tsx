@@ -492,7 +492,7 @@ export const MessageItem = memo(function MessageItem({
               />
             </button>
             {reasoningOpen && (
-              <div className="border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--ink-muted)]">
+              <div className="chat-scroll max-h-[320px] overflow-y-auto border-t border-[var(--border-subtle)] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap text-[var(--ink-muted)]">
                 {message.reasoning}
               </div>
             )}
