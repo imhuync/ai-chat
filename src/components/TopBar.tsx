@@ -152,11 +152,21 @@ export function TopBar({
                     } ${pillTone}`}
                   >
                     {isCompacting ? (
-                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                      <Loader2
+                        className={`h-4 w-4 shrink-0 animate-spin transition-[scale] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                          contextPopoverOpen
+                            ? "scale-100"
+                            : "scale-[1.35] group-hover/ctx:scale-100 group-focus-visible/ctx:scale-100"
+                        }`}
+                      />
                     ) : (
                       <svg
                         viewBox="0 0 16 16"
-                        className="h-4 w-4 shrink-0 -rotate-90"
+                        className={`h-4 w-4 shrink-0 -rotate-90 transition-[scale] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                          contextPopoverOpen
+                            ? "scale-100"
+                            : "scale-[1.35] group-hover/ctx:scale-100 group-focus-visible/ctx:scale-100"
+                        }`}
                         aria-hidden="true"
                       >
                         <circle
