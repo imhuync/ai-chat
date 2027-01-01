@@ -47,6 +47,11 @@ function stripMarkdownForPreview(text: string): string {
     .trim();
 }
 
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen).trimEnd()}…`;
+}
+
 function buildTurns(messages: ChatMessage[]): MinimapTurn[] {
   const turns: MinimapTurn[] = [];
   for (let i = 0; i < messages.length; i++) {
@@ -72,8 +77,11 @@ function buildTurns(messages: ChatMessage[]): MinimapTurn[] {
 
     turns.push({
       id: msg.id,
-      userPrompt,
-      assistantPreview: assistantPreview || "Chưa có phản hồi.",
+      userPrompt: truncateText(userPrompt, 140),
+      assistantPreview: truncateText(
+        assistantPreview || "Chưa có phản hồi.",
+        260,
+      ),
     });
   }
   return turns;
@@ -336,7 +344,7 @@ export function ChatMinimap({
             onMouseEnter={cancelClose}
             onMouseLeave={scheduleClose}
             style={{ top: `${popoverTop}px` }}
-            className="pointer-events-auto absolute left-9 w-72 -translate-y-1/2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5 shadow-[var(--shadow-popover)] sm:w-80"
+            className="pointer-events-auto absolute left-9 w-72 -translate-y-1/2 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5 shadow-[var(--shadow-popover)] sm:w-80"
           >
             <div className="flex items-start justify-between gap-2">
               <button
@@ -371,9 +379,11 @@ export function ChatMinimap({
             <button
               type="button"
               onClick={() => handleJumpToTurn(hoveredTurn.id, hoveredIndex)}
-              className="mt-1.5 line-clamp-3 block w-full cursor-pointer text-left text-xs leading-relaxed text-[var(--ink-secondary)]"
+              className="mt-1.5 block w-full cursor-pointer text-left"
             >
-              {hoveredTurn.assistantPreview}
+              <p className="line-clamp-3 overflow-hidden break-words text-xs leading-relaxed text-[var(--ink-secondary)]">
+                {hoveredTurn.assistantPreview}
+              </p>
             </button>
           </div>
         )}
