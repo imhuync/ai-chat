@@ -181,7 +181,7 @@ export function ChatComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 138)}px`;
   }, []);
 
   useEffect(() => {
@@ -472,7 +472,7 @@ export function ChatComposer({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`rounded-[26px] border bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] transition-all ${
+        className={`rounded-[24px] border bg-[var(--surface-elevated)] shadow-[var(--shadow-composer)] transition-all ${
           isDragging
             ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-2 ring-[var(--accent)]/20"
             : "border-[var(--border-subtle)] focus-within:border-[var(--border-strong)]"
@@ -545,7 +545,7 @@ export function ChatComposer({
         )}
 
         {/* Top row: full-width textarea */}
-        <div className="px-4 pb-1 pt-3.5">
+        <div className="px-4 pb-0.5 pt-2.5">
           <textarea
             ref={textareaRef}
             value={value}
@@ -560,12 +560,12 @@ export function ChatComposer({
             rows={1}
             placeholder="Hỏi bất cứ điều gì…"
             aria-label="Nội dung tin nhắn"
-            className="chat-scroll max-h-[200px] min-h-[38px] w-full resize-none bg-transparent text-[15px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none"
+            className="chat-scroll block max-h-[138px] min-h-[23px] w-full resize-none bg-transparent text-[15px] leading-[1.5] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:outline-none"
           />
         </div>
 
         {/* Bottom row: Codex-style toolbar */}
-        <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+        <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
           <input
             ref={fileInputRef}
             type="file"
