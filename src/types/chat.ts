@@ -86,6 +86,7 @@ export interface InitialBootstrapData {
 export interface ModelInfo {
   id: string;
   ownedBy?: string;
+  contextLength?: number;
 }
 
 export interface TestConnectionResult {

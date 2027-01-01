@@ -399,6 +399,7 @@ export async function POST(req: Request) {
     model,
     messages: await formatMessagesForOpenAI(rawMessages, body.systemPrompt),
     stream: true,
+    stream_options: { include_usage: true },
   };
 
   if (typeof body.temperature === "number" && Number.isFinite(body.temperature)) {
@@ -413,6 +414,7 @@ export async function POST(req: Request) {
   }
 
   let upstream: Response;
+  let bufferedErrText: string | null = null;
   try {
     upstream = await fetch(endpoint, {
       method: "POST",
@@ -423,6 +425,26 @@ export async function POST(req: Request) {
       body: JSON.stringify(payload),
       signal: req.signal,
     });
+
+    // Retry once without stream_options if upstream proxy rejects it
+    if (!upstream.ok && upstream.status === 400 && payload.stream_options) {
+      bufferedErrText = await upstream.text().catch(() => "");
+      if (
+        /stream_options|extra_forbidden|unrecognized/i.test(bufferedErrText)
+      ) {
+        delete payload.stream_options;
+        bufferedErrText = null;
+        upstream = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            ...creds.headers,
+            Accept: "text/event-stream, application/json",
+          },
+          body: JSON.stringify(payload),
+          signal: req.signal,
+        });
+      }
+    }
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       return new Response(null, { status: 499 });
@@ -439,7 +461,10 @@ export async function POST(req: Request) {
   }
 
   if (!upstream.ok) {
-    const rawErr = await upstream.text().catch(() => "");
+    const rawErr =
+      bufferedErrText !== null
+        ? bufferedErrText
+        : await upstream.text().catch(() => "");
     const { message, details } = extractUpstreamErrorMessage(
       rawErr,
       upstream.status,
@@ -449,7 +474,7 @@ export async function POST(req: Request) {
         `${message} ${details ?? ""}`,
       );
     const finalMessage = isContextOverflow
-      ? `${message}\n\nGợi ý: Bấm vào chỉ số Context ở thanh trên cùng để Nén hội thoại (Compact) và tiếp tục trò chuyện.`
+      ? `${message}\n\nGợi ý: Bấm vào chỉ số Context ở thanh trên cùng để Compact hội thoại và tiếp tục trò chuyện.`
       : message;
     return NextResponse.json(
       { error: finalMessage, status: upstream.status, details },

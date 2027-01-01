@@ -42,6 +42,19 @@ function parseModelsPayload(payload: unknown): ModelInfo[] {
       const id = rawId.trim();
       if (id && !seen.has(id)) {
         seen.add(id);
+        const topProvider =
+          obj.top_provider && typeof obj.top_provider === "object"
+            ? (obj.top_provider as Record<string, unknown>)
+            : undefined;
+        const rawCtx =
+          obj.context_length ??
+          obj.context_window ??
+          obj.max_model_len ??
+          topProvider?.context_length;
+        const contextLength =
+          typeof rawCtx === "number" && Number.isFinite(rawCtx) && rawCtx > 0
+            ? Math.round(rawCtx)
+            : undefined;
         models.push({
           id,
           ownedBy:
@@ -50,6 +63,7 @@ function parseModelsPayload(payload: unknown): ModelInfo[] {
               : typeof obj.provider === "string"
                 ? obj.provider
                 : undefined,
+          contextLength,
         });
       }
     }

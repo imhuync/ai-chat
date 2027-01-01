@@ -87,6 +87,7 @@ export function estimateConversationContext(
   systemPrompt?: string,
   model?: string | null,
   reportedPromptTokens?: number | null,
+  knownContextWindow?: number | null,
 ): ContextUsageSummary {
   const validMessages = messages.filter(
     (m) => m && !m.error && (m.content || m.attachments?.length),
@@ -172,7 +173,12 @@ export function estimateConversationContext(
     reportedPromptTokens > 0;
   const tokens = isExact ? Math.round(reportedPromptTokens) : estimatedTokens;
 
-  const limitTokens = getModelContextWindow(model);
+  const limitTokens =
+    typeof knownContextWindow === "number" &&
+    Number.isFinite(knownContextWindow) &&
+    knownContextWindow > 0
+      ? Math.round(knownContextWindow)
+      : getModelContextWindow(model);
   const rawPercent =
     limitTokens > 0 ? Math.round((tokens / limitTokens) * 100) : 0;
   const percent = Math.min(100, Math.max(0, rawPercent));

@@ -1905,7 +1905,7 @@ export function ChatWorkspace({
 
         if (!res.ok || !data.summary) {
           setCompactError(
-            data.error || `Không thể nén hội thoại (HTTP ${res.status}).`,
+            data.error || `Không thể compact hội thoại (HTTP ${res.status}).`,
           );
           return;
         }
@@ -1927,7 +1927,7 @@ export function ChatWorkspace({
           id: createId(),
           role: "assistant",
           content:
-            "Đã ghi nhớ toàn bộ ngữ cảnh đã nén ở trên. Bạn có thể tiếp tục cuộc trò chuyện.",
+            "Đã ghi nhớ toàn bộ ngữ cảnh sau khi compact. Bạn có thể tiếp tục cuộc trò chuyện.",
           model: currentModel || activeConversation.model || undefined,
           createdAt: now,
         };
@@ -1951,12 +1951,12 @@ export function ChatWorkspace({
         if (mode === "fork") {
           const baseTitle =
             activeConversation.title
-              .replace(/\s*\((Fork|Đã nén)\)$/gi, "")
+              .replace(/\s*\((Fork|Đã nén|Compact)\)$/gi, "")
               .trim() || "Cuộc trò chuyện mới";
           const forked = createConversation(
             activeConversation.model || currentModel || undefined,
           );
-          forked.title = `${baseTitle} (Đã nén)`;
+          forked.title = `${baseTitle} (Compact)`;
           forked.messages = compactedMessages;
           forked.createdAt = now;
           forked.updatedAt = now;
@@ -1993,7 +1993,7 @@ export function ChatWorkspace({
           scheduleConversationSync(targetId, true);
         }
       } catch {
-        setCompactError("Lỗi mạng khi gọi API nén hội thoại.");
+        setCompactError("Lỗi mạng khi gọi API compact hội thoại.");
       } finally {
         setIsCompacting(false);
       }
@@ -2230,17 +2230,20 @@ export function ChatWorkspace({
       reported && reported.messageCount === messages.length - 1
         ? reported.promptTokens
         : null;
+    const matchedModel = fetchedModels.find((m) => m.id === currentModel);
     return estimateConversationContext(
       messages,
       apiConfig.systemPrompt,
       currentModel,
       validReportedTokens,
+      matchedModel?.contextLength,
     );
   }, [
     activeConversation,
     activeView,
     apiConfig.systemPrompt,
     currentModel,
+    fetchedModels,
     messages,
     reportedUsageByConv,
   ]);
