@@ -220,8 +220,8 @@ export const MessageItem = memo(function MessageItem({
 }: {
   message: ChatMessage;
   isStreaming: boolean;
-  onRegenerate?: () => void;
-  onFork?: () => void;
+  onRegenerate?: (messageId: string) => void;
+  onFork?: (messageId: string) => void;
   onEditUserMessage?: (messageId: string, newContent: string) => void;
   onUndoToMessage?: (messageId: string) => void;
   onOpenSettings: () => void;
@@ -885,7 +885,7 @@ export const MessageItem = memo(function MessageItem({
             {onRegenerate && (
               <button
                 type="button"
-                onClick={onRegenerate}
+                onClick={() => onRegenerate(message.id)}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <RefreshCw className="h-3 w-3" />
@@ -911,7 +911,7 @@ export const MessageItem = memo(function MessageItem({
                   {onRegenerate && (
                     <button
                       type="button"
-                      onClick={onRegenerate}
+                      onClick={() => onRegenerate(message.id)}
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                     >
                       <RefreshCw className="h-3 w-3" />
@@ -965,7 +965,7 @@ export const MessageItem = memo(function MessageItem({
                 </span>
                 <button
                   type="button"
-                  onClick={onFork}
+                  onClick={() => onFork(message.id)}
                   aria-label="Tạo nhánh hội thoại mới từ đây"
                   className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >

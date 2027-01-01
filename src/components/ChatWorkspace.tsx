@@ -2406,6 +2406,8 @@ export function ChatWorkspace({
     handleCompactRef.current = (mode) => void handleCompactConversation(mode);
   }, [canCompact, handleCompactConversation]);
 
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+
   const isEmptyChat = hydrated && messages.length === 0;
 
   return (
@@ -2529,19 +2531,19 @@ export function ChatWorkspace({
                       <div
                         key={msg.id}
                         data-message-id={msg.id}
-                        className="scroll-mt-4"
+                        className="scroll-mt-4 [content-visibility:auto] [contain-intrinsic-size:auto_180px]"
                       >
                         <MessageItem
                           message={msg}
                           isStreaming={msg.id === streamingMessageId}
                           onRegenerate={
                             msg.role === "assistant" && !isStreaming
-                              ? () => handleRegenerate(msg.id)
+                              ? handleRegenerate
                               : undefined
                           }
                           onFork={
                             msg.role === "assistant" && !isStreaming
-                              ? () => handleForkFromMessage(msg.id)
+                              ? handleForkFromMessage
                               : undefined
                           }
                           onEditUserMessage={
@@ -2554,7 +2556,7 @@ export function ChatWorkspace({
                               ? handleUndoToMessage
                               : undefined
                           }
-                          onOpenSettings={() => setSettingsOpen(true)}
+                          onOpenSettings={handleOpenSettings}
                         />
                       </div>
                     ))}

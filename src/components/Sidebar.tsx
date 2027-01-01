@@ -600,14 +600,21 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop collapsible sidebar */}
+      {/* Desktop collapsible sidebar (kept mounted to avoid unmount/remount jank) */}
       <aside
-        className={`hidden h-full shrink-0 overflow-hidden border-r border-[var(--border-subtle)] transition-[width] duration-200 ease-out md:block ${
-          open ? "w-[268px]" : "w-0 border-r-0"
+        className={`hidden h-full shrink-0 overflow-hidden border-r border-[var(--border-subtle)] transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:block ${
+          open ? "w-[268px]" : "w-0 border-r-0 pointer-events-none"
         }`}
         aria-hidden={!open}
+        inert={!open}
       >
-        {open && sidebarContent}
+        <div
+          className={`h-full w-[268px] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform motion-reduce:transition-none ${
+            open ? "translate-x-0" : "-translate-x-full"
+          }`}
+        >
+          {sidebarContent}
+        </div>
       </aside>
 
       {/* Mobile slide-over drawer */}
