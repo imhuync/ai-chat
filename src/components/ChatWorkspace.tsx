@@ -56,6 +56,8 @@ import { SettingsModal } from "./SettingsModal";
 import { AuthModal } from "./AuthModal";
 import { LibraryView } from "./LibraryView";
 import { ChatMinimap } from "./ChatMinimap";
+import { SelectionActionToolbar } from "./SelectionActionToolbar";
+import { SideQuestionPanel } from "./SideQuestionPanel";
 
 function pickNextGreetingIndex(prev: number): number {
   const len = WELCOME_GREETINGS.length;
@@ -246,6 +248,14 @@ export function ChatWorkspace({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [focusTrigger, setFocusTrigger] = useState(0);
   const [greetingIndex, setGreetingIndex] = useState(0);
+  const [incomingQuote, setIncomingQuote] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
+  const [sideQuestion, setSideQuestion] = useState<{
+    sessionKey: number;
+    quotedText: string;
+  } | null>(null);
 
   useEffect(() => {
     setGreetingIndex(Math.floor(Math.random() * WELCOME_GREETINGS.length));
@@ -973,6 +983,7 @@ export function ChatWorkspace({
     stopStreaming();
     setActiveView("chat");
     setActiveId(null);
+    setSideQuestion(null);
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
     setGreetingIndex((prev) => pickNextGreetingIndex(prev));
@@ -2280,6 +2291,7 @@ export function ChatWorkspace({
       setScrollTrigger((n) => n + 1);
       if (id === activeId) return;
       stopStreaming();
+      setSideQuestion(null);
       setActiveId(id);
     },
     [activeId, stopStreaming],
@@ -2429,6 +2441,14 @@ export function ChatWorkspace({
               />
             )}
 
+            <SelectionActionToolbar
+              containerRef={scrollContainerRef}
+              onQuote={(text) => setIncomingQuote({ id: Date.now(), text })}
+              onSideQuestion={(text) =>
+                setSideQuestion({ sessionKey: Date.now(), quotedText: text })
+              }
+            />
+
             {/* Chat canvas + sliding composer */}
             <div className="relative flex min-h-0 flex-1 flex-col [container-type:size]">
               {/* Scrollable chat canvas */}
@@ -2530,6 +2550,7 @@ export function ChatWorkspace({
                   onStop={stopStreaming}
                   focusTrigger={focusTrigger}
                   externalDraft={composerDraft}
+                  incomingQuote={incomingQuote}
                   currentModel={currentModel}
                   fetchedModels={fetchedModels}
                   modelsLoading={modelsLoading}
@@ -2551,6 +2572,18 @@ export function ChatWorkspace({
           </>
         )}
       </main>
+
+      {sideQuestion && activeView === "chat" && (
+        <SideQuestionPanel
+          sessionKey={sideQuestion.sessionKey}
+          quotedText={sideQuestion.quotedText}
+          parentMessages={messages}
+          currentModel={currentModel}
+          apiConfig={apiConfig}
+          onClose={() => setSideQuestion(null)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
 
       <SettingsModal
         open={settingsOpen}

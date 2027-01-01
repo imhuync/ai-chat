@@ -139,6 +139,7 @@ export function ChatComposer({
   onStop,
   focusTrigger,
   externalDraft,
+  incomingQuote,
   currentModel = "",
   fetchedModels = [],
   modelsLoading = false,
@@ -156,6 +157,7 @@ export function ChatComposer({
     text: string;
     attachments?: MessageAttachment[];
   } | null;
+  incomingQuote?: { id: number; text: string } | null;
   currentModel?: string;
   fetchedModels?: ModelInfo[];
   modelsLoading?: boolean;
@@ -165,6 +167,7 @@ export function ChatComposer({
   onChangeReasoningEffort?: (next: ReasoningEffort) => void;
 }) {
   const [value, setValue] = useState("");
+  const [quotes, setQuotes] = useState<Array<{ id: string; text: string }>>([]);
   const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const [popoverView, setPopoverView] = useState<"effort" | "models">("effort");
   const effortMenuRef = useRef<HTMLDivElement>(null);
@@ -214,6 +217,21 @@ export function ChatComposer({
       textareaRef.current?.focus();
     }
   }, [focusTrigger]);
+
+  useEffect(() => {
+    if (!incomingQuote) return;
+    const cleaned = incomingQuote.text.trim();
+    if (!cleaned) return;
+    setQuotes((prev) => {
+      if (prev.length > 0 && prev[prev.length - 1].text === cleaned) {
+        return prev;
+      }
+      return [...prev, { id: createId(), text: cleaned }];
+    });
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  }, [incomingQuote]);
 
   useEffect(() => {
     if (!externalDraft) return;
@@ -417,9 +435,23 @@ export function ChatComposer({
   const handleSubmit = () => {
     if (isStreaming || isParsing) return;
     const trimmed = value.trim();
-    if (!trimmed && attachments.length === 0) return;
-    onSend(trimmed, attachments);
+    if (!trimmed && attachments.length === 0 && quotes.length === 0) return;
+    const quoteBlock = quotes
+      .map((q) =>
+        q.text
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n"),
+      )
+      .join("\n\n");
+    const finalMessage = quoteBlock
+      ? trimmed
+        ? `${quoteBlock}\n\n${trimmed}`
+        : quoteBlock
+      : trimmed;
+    onSend(finalMessage, attachments);
     setValue("");
+    setQuotes([]);
     setAttachments([]);
     setErrorMsg(null);
     if (textareaRef.current) {
@@ -462,7 +494,7 @@ export function ChatComposer({
   };
 
   const canSend =
-    (value.trim().length > 0 || attachments.length > 0) &&
+    (value.trim().length > 0 || attachments.length > 0 || quotes.length > 0) &&
     !isStreaming &&
     !isParsing;
 
@@ -541,6 +573,42 @@ export function ChatComposer({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Inline Quote chips */}
+        {quotes.length > 0 && (
+          <div className="space-y-1 px-4 pt-3">
+            {quotes.map((q) => {
+              const preview = q.text.replace(/\s+/g, " ").trim();
+              return (
+                <div
+                  key={q.id}
+                  title={q.text}
+                  className="group/quote flex items-center gap-1.5 text-[13px] leading-snug"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="shrink-0 font-serif text-base leading-none text-sky-500 dark:text-sky-400"
+                  >
+                    &ldquo;
+                  </span>
+                  <span className="min-w-0 truncate text-sky-600 dark:text-sky-400">
+                    {preview}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuotes((prev) => prev.filter((item) => item.id !== q.id))
+                    }
+                    aria-label="Xóa trích dẫn"
+                    className="ml-0.5 flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 
