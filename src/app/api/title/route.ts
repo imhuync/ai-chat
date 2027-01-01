@@ -9,6 +9,7 @@ interface TitleRequestBody {
   userMessage?: string;
   assistantMessage?: string;
   attachmentNames?: string[];
+  conversationSnippet?: string;
   model?: string;
   apiConfig?: IncomingApiConfig;
 }
@@ -92,11 +93,12 @@ export async function POST(req: Request) {
 
   const userText = (body.userMessage || "").trim().slice(0, 600);
   const assistantText = (body.assistantMessage || "").trim().slice(0, 600);
+  const snippetText = (body.conversationSnippet || "").trim().slice(0, 1200);
   const attachments = Array.isArray(body.attachmentNames)
     ? body.attachmentNames.filter((n) => typeof n === "string" && n.trim()).slice(0, 5)
     : [];
 
-  if (!userText && !assistantText && attachments.length === 0) {
+  if (!userText && !assistantText && !snippetText && attachments.length === 0) {
     return NextResponse.json({ title: null });
   }
 
@@ -104,16 +106,20 @@ export async function POST(req: Request) {
   if (attachments.length > 0) {
     promptParts.push(`Tệp đính kèm: ${attachments.join(", ")}`);
   }
-  if (userText) {
-    promptParts.push(`Người dùng: ${userText}`);
-  }
-  if (assistantText) {
-    promptParts.push(`Trợ lý: ${assistantText}`);
+  if (snippetText) {
+    promptParts.push(`Tóm tắt hội thoại:\n${snippetText}`);
+  } else {
+    if (userText) {
+      promptParts.push(`Người dùng: ${userText}`);
+    }
+    if (assistantText) {
+      promptParts.push(`Trợ lý: ${assistantText}`);
+    }
   }
 
   const endpoint = resolveChatEndpoint(creds.baseUrl);
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+  const timeout = setTimeout(() => controller.abort(), 25_000);
 
   try {
     const res = await fetch(endpoint, {
@@ -123,7 +129,7 @@ export async function POST(req: Request) {
         model,
         stream: false,
         temperature: 0.3,
-        max_tokens: 48,
+        max_tokens: 512,
         messages: [
           {
             role: "system",

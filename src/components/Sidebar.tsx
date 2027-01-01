@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   LayoutGrid,
+  Loader2,
   LogOut,
   Monitor,
   Moon,
@@ -14,6 +15,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Sun,
   Trash2,
   X,
@@ -91,6 +93,8 @@ export function Sidebar({
   onSelectConversation,
   onNewChat,
   onRenameConversation,
+  onAutoTitleConversation,
+  autoTitlingId,
   onDeleteConversation,
   onTogglePin,
   apiStatusLabel,
@@ -113,6 +117,8 @@ export function Sidebar({
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
   onRenameConversation: (id: string, title: string) => void;
+  onAutoTitleConversation?: (id: string) => void;
+  autoTitlingId?: string | null;
   onDeleteConversation: (id: string) => void;
   onTogglePin: (id: string) => void;
   apiStatusLabel: string;
@@ -349,7 +355,9 @@ export function Sidebar({
                           className={`min-w-0 flex-1 cursor-pointer truncate py-2 pl-2.5 text-left text-[13px] ${
                             isConfirmingDelete
                               ? "pr-14"
-                              : "pr-2 group-hover:pr-[74px] group-focus-within:pr-[74px]"
+                              : onAutoTitleConversation && conv.messages.length > 0
+                                ? "pr-2 group-hover:pr-[98px] group-focus-within:pr-[98px]"
+                                : "pr-2 group-hover:pr-[74px] group-focus-within:pr-[74px]"
                           } ${isActive ? "font-medium" : "font-normal"}`}
                           title={conv.title}
                         >
@@ -382,6 +390,25 @@ export function Sidebar({
                           </div>
                         ) : (
                           <div className="pointer-events-none absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                            {onAutoTitleConversation &&
+                              conv.messages.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onAutoTitleConversation(conv.id)
+                                  }
+                                  disabled={autoTitlingId === conv.id}
+                                  aria-label="Đặt tên bằng AI"
+                                  title="Đặt tên bằng AI"
+                                  className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--accent)] disabled:cursor-wait"
+                                >
+                                  {autoTitlingId === conv.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                                  ) : (
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              )}
                             <button
                               type="button"
                               onClick={() => onTogglePin(conv.id)}

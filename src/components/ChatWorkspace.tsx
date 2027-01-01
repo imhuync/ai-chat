@@ -148,6 +148,12 @@ function persistAccountCache(params: {
   });
 }
 
+function isGenericGreetingTitle(title: string): boolean {
+  return /^(xin\s*chào|chào(\s+bạn)?|hello|hi|hey|alo|test|cuộc trò chuyện mới)[!.?\s…]*$/i.test(
+    title.trim(),
+  );
+}
+
 function resolveInitialApiConfig(
   incomingConfig: ApiConfig | null | undefined,
   resolvedServer: ServerConfigInfo,
@@ -215,6 +221,7 @@ export function ChatWorkspace({
     text: string;
     attachments?: MessageAttachment[];
   } | null>(null);
+  const [autoTitlingId, setAutoTitlingId] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -1141,16 +1148,21 @@ export function ChatWorkspace({
           if (
             shouldAutoTitle &&
             finalContent &&
-            !autoTitledIdsRef.current.has(convId) &&
             !manuallyRenamedIdsRef.current.has(convId)
           ) {
             autoTitledIdsRef.current.add(convId);
-            const firstUser = historyMessages.find((m) => m.role === "user");
+            const userMessages = historyMessages.filter(
+              (m) => m.role === "user",
+            );
+            const targetUser =
+              userMessages.length > 1
+                ? userMessages[userMessages.length - 1]
+                : userMessages[0];
             void requestAiTitle(
               convId,
-              firstUser?.content || "",
+              targetUser?.content || "",
               finalContent,
-              firstUser?.attachments?.map((a) => a.name) || [],
+              targetUser?.attachments?.map((a) => a.name) || [],
               modelToUse,
             );
           }
@@ -1220,9 +1232,11 @@ export function ChatWorkspace({
       let targetConvId = activeId;
       let nextHistory: ChatMessage[] = [];
       let isFirstTurn = false;
+      let shouldAutoTitle = false;
 
       if (!targetConvId || !conversations.some((c) => c.id === targetConvId)) {
         isFirstTurn = true;
+        shouldAutoTitle = true;
         const newConv = createConversation(currentModel || undefined);
         newConv.title = generateTitleFromPrompt(titleSeed);
         newConv.messages = [userMessage, assistantMessage];
@@ -1234,6 +1248,11 @@ export function ChatWorkspace({
       } else {
         const existing = conversations.find((c) => c.id === targetConvId)!;
         isFirstTurn = existing.messages.length === 0;
+        const isSecondTurnAfterGreeting =
+          existing.messages.length === 2 &&
+          !manuallyRenamedIdsRef.current.has(targetConvId) &&
+          isGenericGreetingTitle(existing.title);
+        shouldAutoTitle = isFirstTurn || isSecondTurnAfterGreeting;
         nextHistory = [...existing.messages, userMessage];
         setConversations((prev) =>
           prev.map((c) =>
@@ -1272,7 +1291,7 @@ export function ChatWorkspace({
         nextHistory,
         assistantMessage.id,
         currentModel,
-        isFirstTurn,
+        shouldAutoTitle,
         Boolean(options?.parallel),
       );
     },
@@ -1420,6 +1439,74 @@ export function ChatWorkspace({
     [scheduleConversationSync],
   );
 
+  const handleAutoTitleConversation = useCallback(
+    async (convId: string) => {
+      const conv = conversationsRef.current.find((c) => c.id === convId);
+      if (!conv || conv.messages.length === 0) return;
+
+      setAutoTitlingId(convId);
+      try {
+        const userMessages = conv.messages.filter((m) => m.role === "user");
+        const substantiveUser =
+          userMessages.find(
+            (m) => m.content.trim() && !isGenericGreetingTitle(m.content),
+          ) ||
+          userMessages[0];
+
+        let assistantReply = "";
+        if (substantiveUser) {
+          const userIdx = conv.messages.findIndex(
+            (m) => m.id === substantiveUser.id,
+          );
+          const nextMsg = conv.messages[userIdx + 1];
+          if (nextMsg && nextMsg.role === "assistant") {
+            assistantReply = nextMsg.content || "";
+          }
+        }
+
+        const snippet = conv.messages
+          .slice(0, 6)
+          .filter((m) => !m.error && m.content?.trim())
+          .map(
+            (m) =>
+              `${m.role === "user" ? "Người dùng" : "Trợ lý"}: ${m.content.trim().slice(0, 260)}`,
+          )
+          .join("\n");
+
+        const res = await fetch("/api/title", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userMessage: substantiveUser?.content || "",
+            assistantMessage: assistantReply,
+            attachmentNames:
+              substantiveUser?.attachments?.map((a) => a.name) || [],
+            conversationSnippet: snippet || undefined,
+            model: currentModel || conv.model,
+            apiConfig,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { title?: string | null };
+        const nextTitle =
+          typeof data.title === "string" ? data.title.trim() : "";
+        if (!nextTitle) return;
+
+        manuallyRenamedIdsRef.current.delete(convId);
+        autoTitledIdsRef.current.add(convId);
+        setConversations((prev) =>
+          prev.map((c) => (c.id === convId ? { ...c, title: nextTitle } : c)),
+        );
+        scheduleConversationSync(convId, true);
+      } catch {
+        // Ignore transient network errors
+      } finally {
+        setAutoTitlingId((cur) => (cur === convId ? null : cur));
+      }
+    },
+    [apiConfig, currentModel, scheduleConversationSync],
+  );
+
   const handleTogglePin = useCallback(
     (id: string) => {
       setConversations((prev) =>
@@ -1504,6 +1591,8 @@ export function ChatWorkspace({
         onSelectConversation={handleSelectConversation}
         onNewChat={handleNewChat}
         onRenameConversation={handleRenameConversation}
+        onAutoTitleConversation={(id) => void handleAutoTitleConversation(id)}
+        autoTitlingId={autoTitlingId}
         onDeleteConversation={handleDeleteConversation}
         onTogglePin={handleTogglePin}
         apiStatusLabel={apiStatusLabel}
