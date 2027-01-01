@@ -12,6 +12,8 @@ import {
   Copy,
   Download,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   RefreshCw,
   Settings,
@@ -174,6 +176,7 @@ export const MessageItem = memo(function MessageItem({
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.content);
   const [reasoningOpen, setReasoningOpen] = useState(false);
+  const [userExpanded, setUserExpanded] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{
     src: string;
     name: string;
@@ -390,11 +393,48 @@ export const MessageItem = memo(function MessageItem({
           </div>
         )}
 
-        {message.content && (
-          <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-3xl bg-[var(--surface-user-bubble)] px-4.5 py-3 text-[15px] leading-[1.6] text-[var(--ink-primary)] sm:max-w-[78%]">
-            {message.content}
-          </div>
-        )}
+        {message.content && (() => {
+          const isLongUserMessage =
+            message.content.length > 600 ||
+            message.content.split("\n").length > 14;
+          return (
+            <div className="max-w-[88%] rounded-3xl bg-[var(--surface-user-bubble)] px-4.5 py-3 text-[15px] leading-[1.6] text-[var(--ink-primary)] sm:max-w-[78%]">
+              <div
+                className={`whitespace-pre-wrap break-words ${
+                  isLongUserMessage && !userExpanded
+                    ? "chat-scroll max-h-[360px] overflow-y-auto pr-1"
+                    : ""
+                }`}
+              >
+                {message.content}
+              </div>
+              {isLongUserMessage && (
+                <div className="mt-2 flex justify-end border-t border-[var(--border-subtle)]/60 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setUserExpanded((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    aria-label={
+                      userExpanded ? "Thu gọn tin nhắn" : "Mở rộng tin nhắn"
+                    }
+                  >
+                    {userExpanded ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5" />
+                        <span>Thu gọn</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        <span>Mở rộng</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
           <button
