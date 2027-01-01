@@ -40,6 +40,7 @@ import { ChatComposer } from "./ChatComposer";
 import { SettingsModal } from "./SettingsModal";
 import { AuthModal } from "./AuthModal";
 import { LibraryView } from "./LibraryView";
+import { ChatMinimap } from "./ChatMinimap";
 
 const EMPTY_SERVER_CONFIG: ServerConfigInfo = {
   hasServerApiKey: false,
@@ -1247,6 +1248,15 @@ export function ChatWorkspace() {
           />
         ) : (
           <>
+            {/* Turn minimap scrubber rail */}
+            {hydrated && activeConversation && (
+              <ChatMinimap
+                conversationId={activeConversation.id}
+                messages={messages}
+                scrollContainerRef={scrollContainerRef}
+              />
+            )}
+
             {/* Scrollable chat canvas */}
             <div
               ref={scrollContainerRef}
@@ -1266,22 +1276,27 @@ export function ChatWorkspace() {
               ) : (
                 <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
                   {messages.map((msg) => (
-                    <MessageItem
+                    <div
                       key={msg.id}
-                      message={msg}
-                      isStreaming={msg.id === streamingMessageId}
-                      onRegenerate={
-                        msg.role === "assistant" && !isStreaming
-                          ? () => handleRegenerate(msg.id)
-                          : undefined
-                      }
-                      onEditUserMessage={
-                        msg.role === "user" && !isStreaming
-                          ? handleEditUserMessage
-                          : undefined
-                      }
-                      onOpenSettings={() => setSettingsOpen(true)}
-                    />
+                      data-message-id={msg.id}
+                      className="scroll-mt-4"
+                    >
+                      <MessageItem
+                        message={msg}
+                        isStreaming={msg.id === streamingMessageId}
+                        onRegenerate={
+                          msg.role === "assistant" && !isStreaming
+                            ? () => handleRegenerate(msg.id)
+                            : undefined
+                        }
+                        onEditUserMessage={
+                          msg.role === "user" && !isStreaming
+                            ? handleEditUserMessage
+                            : undefined
+                        }
+                        onOpenSettings={() => setSettingsOpen(true)}
+                      />
+                    </div>
                   ))}
                   <div className="h-2" />
                 </div>
