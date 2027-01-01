@@ -67,6 +67,13 @@ export interface ServerConfigInfo {
   baseUrlHost: string | null;
 }
 
+export interface InitialBootstrapData {
+  serverConfig: ServerConfigInfo;
+  user: AuthUser | null;
+  conversations: Conversation[];
+  apiConfig: ApiConfig | null;
+}
+
 export interface ModelInfo {
   id: string;
   ownedBy?: string;

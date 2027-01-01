@@ -69,14 +69,18 @@ function idbSet<T>(key: string, value: T): Promise<void> {
       new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, "readwrite");
         const store = tx.objectStore(STORE_NAME);
-        const req = store.put(value, key);
-        req.onsuccess = () => {
+        store.put(value, key);
+        tx.oncomplete = () => {
           db.close();
           resolve();
         };
-        req.onerror = () => {
+        tx.onerror = () => {
           db.close();
-          reject(req.error);
+          reject(tx.error || new Error("IndexedDB write failed."));
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error || new Error("IndexedDB write aborted."));
         };
       }),
   );
@@ -88,14 +92,18 @@ function idbDelete(key: string): Promise<void> {
       new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, "readwrite");
         const store = tx.objectStore(STORE_NAME);
-        const req = store.delete(key);
-        req.onsuccess = () => {
+        store.delete(key);
+        tx.oncomplete = () => {
           db.close();
           resolve();
         };
-        req.onerror = () => {
+        tx.onerror = () => {
           db.close();
-          reject(req.error);
+          reject(tx.error || new Error("IndexedDB delete failed."));
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error || new Error("IndexedDB delete aborted."));
         };
       }),
   );

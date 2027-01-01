@@ -7,6 +7,7 @@ import type {
   AuthUser,
   ChatMessage,
   Conversation,
+  InitialBootstrapData,
   MessageAttachment,
   ModelInfo,
   ServerConfigInfo,
@@ -72,18 +73,78 @@ async function fetchAccountData(): Promise<{
   };
 }
 
-export function ChatWorkspace() {
-  const [hydrated, setHydrated] = useState(false);
-  const [user, setUser] = useState<AuthUser | null>(null);
+const ACTIVE_ID_STORAGE_KEY = "ai-chat-active-id-v1";
+
+function readSavedActiveId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(ACTIVE_ID_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedActiveId(id: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (id) {
+      window.localStorage.setItem(ACTIVE_ID_STORAGE_KEY, id);
+    } else {
+      window.localStorage.removeItem(ACTIVE_ID_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function resolveInitialApiConfig(
+  incomingConfig: ApiConfig | null | undefined,
+  resolvedServer: ServerConfigInfo,
+): ApiConfig {
+  if (incomingConfig) return incomingConfig;
+  if (resolvedServer.hasServerBaseUrl) {
+    return {
+      ...DEFAULT_API_CONFIG,
+      mode: "server",
+      model: resolvedServer.defaultModel || "",
+    };
+  }
+  return DEFAULT_API_CONFIG;
+}
+
+export function ChatWorkspace({
+  initialBootstrap,
+}: {
+  initialBootstrap?: InitialBootstrapData;
+} = {}) {
+  const initialUser = initialBootstrap?.user ?? null;
+  const initialServerConfig =
+    initialBootstrap?.serverConfig ?? EMPTY_SERVER_CONFIG;
+  const initialConversations =
+    initialUser && Array.isArray(initialBootstrap?.conversations)
+      ? initialBootstrap.conversations
+      : [];
+  const initialActiveId =
+    initialUser && initialConversations.length > 0
+      ? initialConversations[0].id
+      : null;
+
+  const [hydrated, setHydrated] = useState(Boolean(initialUser));
+  const [user, setUser] = useState<AuthUser | null>(initialUser);
   const [authModalMode, setAuthModalMode] = useState<
     "login" | "register" | null
   >(null);
-  const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [conversations, setConversations] =
+    useState<Conversation[]>(initialConversations);
+  const [activeId, setActiveId] = useState<string | null>(initialActiveId);
   const [activeView, setActiveView] = useState<"chat" | "library">("chat");
-  const [apiConfig, setApiConfig] = useState<ApiConfig>(DEFAULT_API_CONFIG);
+  const [apiConfig, setApiConfig] = useState<ApiConfig>(() =>
+    initialUser
+      ? resolveInitialApiConfig(initialBootstrap?.apiConfig, initialServerConfig)
+      : DEFAULT_API_CONFIG,
+  );
   const [serverConfig, setServerConfig] =
-    useState<ServerConfigInfo>(EMPTY_SERVER_CONFIG);
+    useState<ServerConfigInfo>(initialServerConfig);
   const [fetchedModels, setFetchedModels] = useState<ModelInfo[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -95,15 +156,17 @@ export function ChatWorkspace() {
   );
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [focusTrigger, setFocusTrigger] = useState(0);
-  const [scrollTrigger, setScrollTrigger] = useState(0);
+  const [scrollTrigger, setScrollTrigger] = useState(
+    initialActiveId ? 1 : 0,
+  );
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const userRef = useRef<AuthUser | null>(null);
-  const activeIdRef = useRef<string | null>(null);
+  const userRef = useRef<AuthUser | null>(initialUser);
+  const activeIdRef = useRef<string | null>(initialActiveId);
   const syncTimersRef = useRef<Map<string, number>>(new Map());
-  const conversationsRef = useRef<Conversation[]>([]);
+  const conversationsRef = useRef<Conversation[]>(initialConversations);
   const autoTitledIdsRef = useRef<Set<string>>(new Set());
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
 
@@ -113,7 +176,10 @@ export function ChatWorkspace() {
 
   useEffect(() => {
     activeIdRef.current = activeId;
-  }, [activeId]);
+    if (hydrated) {
+      writeSavedActiveId(activeId);
+    }
+  }, [activeId, hydrated]);
 
   useEffect(() => {
     conversationsRef.current = conversations;
@@ -170,11 +236,9 @@ export function ChatWorkspace() {
     [syncConversationToServer],
   );
 
-  // Hydrate immediately from IndexedDB cache, then revalidate via /api/bootstrap
+  // Hydrate from SSR initialBootstrap (zero extra round-trip) or fall back to cache + /api/bootstrap
   useEffect(() => {
     let active = true;
-    let bootstrapDone = false;
-    let hydratedFromCache = false;
 
     const pickActiveId = (
       list: Conversation[],
@@ -186,22 +250,87 @@ export function ChatWorkspace() {
       return list.length > 0 ? list[0].id : null;
     };
 
-    const resolveAccountConfig = (
-      incomingConfig: ApiConfig | null | undefined,
-      resolvedServer: ServerConfigInfo,
-    ): ApiConfig => {
-      if (incomingConfig) return incomingConfig;
-      if (resolvedServer.hasServerBaseUrl) {
-        return {
+    const loadGuestState = async (resolvedServer: ServerConfigInfo) => {
+      const storedConfig = loadApiConfig();
+      if (storedConfig) {
+        setApiConfig(
+          storedConfig.mode === "server" &&
+            !storedConfig.model &&
+            resolvedServer.defaultModel
+            ? { ...storedConfig, model: resolvedServer.defaultModel }
+            : storedConfig,
+        );
+      } else if (resolvedServer.hasServerBaseUrl) {
+        setApiConfig({
           ...DEFAULT_API_CONFIG,
           mode: "server",
           model: resolvedServer.defaultModel || "",
-        };
+        });
       }
-      return DEFAULT_API_CONFIG;
+
+      const storedConversations = await loadConversationsAsync();
+      if (!active) return;
+      setConversations(storedConversations);
+      if (storedConversations.length > 0) {
+        const savedId = readSavedActiveId();
+        const latest = [...storedConversations].sort(
+          (a, b) => b.updatedAt - a.updatedAt,
+        )[0];
+        const nextId =
+          savedId && storedConversations.some((c) => c.id === savedId)
+            ? savedId
+            : latest.id;
+        setActiveId(nextId);
+        activeIdRef.current = nextId;
+        setScrollTrigger((n) => n + 1);
+      }
     };
 
-    // 1. Instant local cache hydration (stale-while-revalidate)
+    // Fast path: server component already loaded initial bootstrap data
+    if (initialBootstrap) {
+      if (initialBootstrap.user) {
+        const savedId = readSavedActiveId();
+        const nextActiveId = pickActiveId(
+          initialBootstrap.conversations,
+          savedId,
+        );
+        if (nextActiveId && nextActiveId !== activeIdRef.current) {
+          setActiveId(nextActiveId);
+          activeIdRef.current = nextActiveId;
+          setScrollTrigger((n) => n + 1);
+        }
+        const resolvedConfig = resolveInitialApiConfig(
+          initialBootstrap.apiConfig,
+          initialBootstrap.serverConfig,
+        );
+        void saveAccountCacheAsync({
+          user: initialBootstrap.user,
+          conversations: initialBootstrap.conversations,
+          apiConfig: initialBootstrap.apiConfig ?? resolvedConfig,
+          serverConfig: initialBootstrap.serverConfig,
+          activeId: nextActiveId,
+          cachedAt: Date.now(),
+        });
+        setHydrated(true);
+        return () => {
+          active = false;
+        };
+      }
+
+      // Guest mode verified by server: clear stale account cache & load guest data locally
+      void clearAccountCacheAsync();
+      void loadGuestState(initialBootstrap.serverConfig).finally(() => {
+        if (active) setHydrated(true);
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    // Fallback path when initialBootstrap is absent
+    let bootstrapDone = false;
+    let hydratedFromCache = false;
+
     void loadAccountCacheAsync().then((snapshot) => {
       if (!active || bootstrapDone || !snapshot) return;
       hydratedFromCache = true;
@@ -211,18 +340,17 @@ export function ChatWorkspace() {
       setConversations(snapshot.conversations);
       const nextActiveId = pickActiveId(
         snapshot.conversations,
-        snapshot.activeId,
+        readSavedActiveId() || snapshot.activeId,
       );
       setActiveId(nextActiveId);
       activeIdRef.current = nextActiveId;
       setApiConfig(
-        resolveAccountConfig(snapshot.apiConfig, snapshot.serverConfig),
+        resolveInitialApiConfig(snapshot.apiConfig, snapshot.serverConfig),
       );
       setHydrated(true);
       setScrollTrigger((n) => n + 1);
     });
 
-    // 2. Network revalidation
     fetch("/api/bootstrap", { cache: "no-store" })
       .then((res) =>
         res.ok
@@ -239,9 +367,8 @@ export function ChatWorkspace() {
         if (!active) return;
         bootstrapDone = true;
 
-        if (!payload) {
-          if (hydratedFromCache) return;
-          // Network error without cache -> fall back to guest local storage
+        if (!payload && hydratedFromCache) {
+          return;
         }
 
         const resolvedServer = payload?.serverConfig ?? EMPTY_SERVER_CONFIG;
@@ -267,14 +394,14 @@ export function ChatWorkspace() {
             setConversations(accountConversations);
             const nextActiveId = pickActiveId(
               accountConversations,
-              activeIdRef.current,
+              activeIdRef.current || readSavedActiveId(),
             );
             setActiveId(nextActiveId);
             activeIdRef.current = nextActiveId;
             setScrollTrigger((n) => n + 1);
           }
 
-          const nextApiConfig = resolveAccountConfig(
+          const nextApiConfig = resolveInitialApiConfig(
             payload?.apiConfig,
             resolvedServer,
           );
@@ -293,41 +420,13 @@ export function ChatWorkspace() {
           return;
         }
 
-        // Confirmed logged out (or no network + no cache): clear account cache & load guest mode
         if (payload) {
           void clearAccountCacheAsync();
           setUser(null);
           userRef.current = null;
         }
 
-        const storedConfig = loadApiConfig();
-        if (storedConfig) {
-          setApiConfig(
-            storedConfig.mode === "server" &&
-              !storedConfig.model &&
-              resolvedServer.defaultModel
-              ? { ...storedConfig, model: resolvedServer.defaultModel }
-              : storedConfig,
-          );
-        } else if (resolvedServer.hasServerBaseUrl) {
-          setApiConfig({
-            ...DEFAULT_API_CONFIG,
-            mode: "server",
-            model: resolvedServer.defaultModel || "",
-          });
-        }
-
-        const storedConversations = await loadConversationsAsync();
-        if (!active) return;
-        setConversations(storedConversations);
-        if (storedConversations.length > 0) {
-          const latest = [...storedConversations].sort(
-            (a, b) => b.updatedAt - a.updatedAt,
-          )[0];
-          setActiveId(latest.id);
-          activeIdRef.current = latest.id;
-          setScrollTrigger((n) => n + 1);
-        }
+        await loadGuestState(resolvedServer);
       })
       .finally(() => {
         if (active) setHydrated(true);
@@ -336,7 +435,7 @@ export function ChatWorkspace() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialBootstrap]);
 
   // Persist signed-in account cache to IndexedDB for instant reloads
   useEffect(() => {
