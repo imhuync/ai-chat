@@ -156,3 +156,36 @@ export function formatShortModelName(model?: string | null): string {
   }
   return cleaned;
 }
+
+export function formatRelativeTime(timestamp: number, now = Date.now()): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+  const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000));
+  if (diffSec < 60) return "vừa xong";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} phút trước`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} giờ trước`;
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)} ngày trước`;
+
+  const date = new Date(timestamp);
+  const currentYear = new Date(now).getFullYear();
+  return date.toLocaleDateString("vi-VN", {
+    day: "numeric",
+    month: "short",
+    ...(date.getFullYear() !== currentYear ? { year: "numeric" } : {}),
+  });
+}
+
+export function formatFullDateTime(timestamp: number): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+  const date = new Date(timestamp);
+  const datePart = date.toLocaleDateString("vi-VN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  const timePart = date.toLocaleTimeString("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${datePart} lúc ${timePart}`;
+}

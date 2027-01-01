@@ -21,13 +21,66 @@ import {
   XCircle,
 } from "lucide-react";
 import type { ChatMessage, ChatTaskStep, MessageAttachment } from "@/types/chat";
-import { formatFileSize, formatLatency, formatShortModelName } from "@/lib/api-utils";
+import {
+  formatFileSize,
+  formatFullDateTime,
+  formatLatency,
+  formatRelativeTime,
+  formatShortModelName,
+} from "@/lib/api-utils";
 import { isBinaryGeneratedFile, parseMessageSegments } from "@/lib/file-blocks";
 import { triggerBlobDownload } from "@/lib/library";
 import { AttachmentIcon } from "./AttachmentIcon";
 import { BrandMark } from "./BrandMark";
 import { FileCard } from "./FileCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+
+function MessageTimestamp({
+  timestamp,
+  align = "left",
+  className,
+}: {
+  timestamp?: number;
+  align?: "left" | "right";
+  className?: string;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!timestamp || !Number.isFinite(timestamp) || timestamp <= 0) return;
+    if (Date.now() - timestamp >= 3_600_000) return;
+    const id = window.setInterval(() => {
+      const next = Date.now();
+      setNow(next);
+      if (next - timestamp >= 3_600_000) {
+        window.clearInterval(id);
+      }
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [timestamp]);
+
+  if (!timestamp || !Number.isFinite(timestamp) || timestamp <= 0) return null;
+
+  return (
+    <span className="group/time relative inline-flex items-center">
+      <span
+        className={`pointer-events-none absolute -top-9 z-20 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/time:opacity-100 ${
+          align === "right" ? "right-0" : "left-0"
+        }`}
+      >
+        {formatFullDateTime(timestamp)}
+      </span>
+      <span
+        className={
+          className ||
+          "cursor-default select-none text-[11px] tabular-nums text-[var(--ink-muted)]"
+        }
+      >
+        {formatRelativeTime(timestamp, now)}
+      </span>
+    </span>
+  );
+}
 
 function TaskChecklistCard({
   tasks,
@@ -592,6 +645,11 @@ export const MessageItem = memo(function MessageItem({
         })()}
 
         <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+          <MessageTimestamp
+            timestamp={message.createdAt}
+            align="right"
+            className="mr-1 cursor-default select-none text-xs tabular-nums text-[var(--ink-muted)]"
+          />
           <button
             type="button"
             onClick={handleCopy}
@@ -916,7 +974,7 @@ export const MessageItem = memo(function MessageItem({
                 </button>
               </div>
             )}
-            {(message.model || latencyLabel) && (
+            {(message.model || latencyLabel || message.createdAt > 0) && (
               <span className="ml-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--ink-muted)]">
                 {message.model && (
                   <span className="group/model relative inline-flex items-center">
@@ -931,6 +989,15 @@ export const MessageItem = memo(function MessageItem({
                 {message.model && latencyLabel && <span>·</span>}
                 {latencyLabel && (
                   <span className="tabular-nums">{latencyLabel}</span>
+                )}
+                {(message.model || latencyLabel) && message.createdAt > 0 && (
+                  <span>·</span>
+                )}
+                {message.createdAt > 0 && (
+                  <MessageTimestamp
+                    timestamp={message.createdAt}
+                    align="left"
+                  />
                 )}
               </span>
             )}
