@@ -206,7 +206,7 @@ export function LibraryView({
 
   return (
     <div className="chat-scroll flex flex-1 flex-col overflow-y-auto">
-      <div className="mx-auto w-full max-w-4xl px-4 py-7 sm:px-6 sm:py-9">
+      <div className="mx-auto w-full max-w-4xl px-4 pb-7 pt-14 sm:px-6 sm:pb-9 sm:pt-12">
         {/* Header */}
         <div className="mb-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-3">

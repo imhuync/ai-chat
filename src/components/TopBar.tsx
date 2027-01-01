@@ -68,9 +68,9 @@ export function TopBar({
   }, [contextPopoverOpen]);
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-2 bg-[var(--surface-main)] px-3 sm:px-4">
+    <header className="pointer-events-none absolute inset-x-0 top-0 z-20 flex h-14 items-center justify-between gap-2 px-3 sm:px-4">
       {/* Left controls */}
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
         {/* Mobile drawer button */}
         <button
           type="button"
@@ -107,7 +107,7 @@ export function TopBar({
       </div>
 
       {/* Right controls */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
         {contextUsage && (
           <div ref={contextRef} className="relative">
             {(() => {
