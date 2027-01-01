@@ -925,7 +925,6 @@ export function ChatComposer({
       {!compact && (
         <p className="mt-2 text-center text-[11px] text-[var(--ink-muted)]">
           AI có thể mắc sai sót. Hãy kiểm tra các thông tin quan trọng.
-          <span className="hidden sm:inline"> · Enter gửi, Shift+Enter xuống dòng.</span>
         </p>
       )}
     </div>
