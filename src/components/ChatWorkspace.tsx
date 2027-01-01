@@ -2368,19 +2368,12 @@ export function ChatWorkspace({
           onOpenSidebarDesktop={() => setSidebarOpen(true)}
           onOpenSidebarMobile={() => setMobileSidebarOpen(true)}
           onNewChat={handleNewChat}
-          currentModel={currentModel}
-          onSelectModel={handleSelectModel}
-          fetchedModels={fetchedModels}
-          modelsLoading={modelsLoading}
-          modelsError={modelsError}
-          onRefreshModels={() => void handleRefreshModels()}
           canExport={activeView === "chat" && messages.length > 0}
           onExportMarkdown={() => {
             if (activeConversation) {
               exportConversationMarkdown(activeConversation);
             }
           }}
-          isConfigured={isConfigured}
           contextUsage={contextUsage}
           canCompact={canCompact}
           isCompacting={isCompacting}
