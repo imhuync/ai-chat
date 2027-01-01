@@ -141,15 +141,20 @@ export function TopBar({
                     onClick={() => setContextPopoverOpen((v) => !v)}
                     aria-haspopup="dialog"
                     aria-expanded={contextPopoverOpen}
+                    aria-label={`Ngữ cảnh: ${contextUsage.isExact ? "" : "~"}${formatTokenCount(contextUsage.tokens)} / ${formatTokenCount(contextUsage.limitTokens)} tokens (${contextUsage.rawPercent}%)`}
                     title={`Ngữ cảnh: ${contextUsage.isExact ? "" : "~"}${formatTokenCount(contextUsage.tokens)} / ${formatTokenCount(contextUsage.limitTokens)} tokens (${contextUsage.rawPercent}%)`}
-                    className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium tabular-nums transition-colors ${pillTone}`}
+                    className={`group/ctx inline-flex h-8 cursor-pointer items-center justify-center rounded-full border text-[11px] font-medium tabular-nums transition-all duration-200 ease-out motion-reduce:transition-none ${
+                      contextPopoverOpen
+                        ? "px-2.5"
+                        : "px-[7px] hover:px-2.5 focus-visible:px-2.5"
+                    } ${pillTone}`}
                   >
                     {isCompacting ? (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                     ) : (
                       <svg
                         viewBox="0 0 16 16"
-                        className="h-3.5 w-3.5 shrink-0 -rotate-90"
+                        className="h-4 w-4 shrink-0 -rotate-90"
                         aria-hidden="true"
                       >
                         <circle
@@ -175,10 +180,18 @@ export function TopBar({
                         />
                       </svg>
                     )}
-                    <span>{contextUsage.rawPercent}%</span>
-                    <span className="hidden text-[var(--ink-muted)] sm:inline">
-                      · {contextUsage.isExact ? "" : "~"}
-                      {formatTokenCount(contextUsage.tokens)}
+                    <span
+                      className={`inline-flex items-center gap-1 overflow-hidden whitespace-nowrap transition-all duration-200 ease-out motion-reduce:transition-none ${
+                        contextPopoverOpen
+                          ? "ml-1.5 max-w-[140px] opacity-100"
+                          : "ml-0 max-w-0 opacity-0 group-hover/ctx:ml-1.5 group-hover/ctx:max-w-[140px] group-hover/ctx:opacity-100 group-focus-visible/ctx:ml-1.5 group-focus-visible/ctx:max-w-[140px] group-focus-visible/ctx:opacity-100"
+                      }`}
+                    >
+                      <span>{contextUsage.rawPercent}%</span>
+                      <span className="hidden text-[var(--ink-muted)] sm:inline">
+                        · {contextUsage.isExact ? "" : "~"}
+                        {formatTokenCount(contextUsage.tokens)}
+                      </span>
                     </span>
                   </button>
 
