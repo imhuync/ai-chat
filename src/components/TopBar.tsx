@@ -123,10 +123,12 @@ export function TopBar({
                     : "text-[var(--accent)]";
               const pillTone =
                 contextUsage.status === "danger"
-                  ? "border-rose-300/80 bg-rose-50/80 text-rose-700 hover:bg-rose-100/80 dark:border-rose-500/35 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+                  ? "bg-rose-50/80 text-rose-700 hover:bg-rose-100/80 dark:bg-rose-500/12 dark:text-rose-300 dark:hover:bg-rose-500/20"
                   : contextUsage.status === "warning"
-                    ? "border-amber-300/80 bg-amber-50/80 text-amber-800 hover:bg-amber-100/80 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
-                    : "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]";
+                    ? "bg-amber-50/80 text-amber-800 hover:bg-amber-100/80 dark:bg-amber-500/12 dark:text-amber-300 dark:hover:bg-amber-500/20"
+                    : contextPopoverOpen
+                      ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                      : "bg-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]";
               const barColor =
                 contextUsage.status === "danger"
                   ? "bg-rose-500"
@@ -143,10 +145,10 @@ export function TopBar({
                     aria-expanded={contextPopoverOpen}
                     aria-label={`Ngữ cảnh: ${contextUsage.isExact ? "" : "~"}${formatTokenCount(contextUsage.tokens)} / ${formatTokenCount(contextUsage.limitTokens)} tokens (${contextUsage.rawPercent}%)`}
                     title={`Ngữ cảnh: ${contextUsage.isExact ? "" : "~"}${formatTokenCount(contextUsage.tokens)} / ${formatTokenCount(contextUsage.limitTokens)} tokens (${contextUsage.rawPercent}%)`}
-                    className={`group/ctx inline-flex h-8 cursor-pointer items-center justify-center rounded-full border text-[11px] font-medium tabular-nums transition-all duration-200 ease-out motion-reduce:transition-none ${
+                    className={`group/ctx inline-flex h-8 cursor-pointer items-center justify-center rounded-full text-[11px] font-medium tabular-nums transition-[padding,background-color,color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
                       contextPopoverOpen
                         ? "px-2.5"
-                        : "px-[7px] hover:px-2.5 focus-visible:px-2.5"
+                        : "px-2 hover:px-2.5 focus-visible:px-2.5"
                     } ${pillTone}`}
                   >
                     {isCompacting ? (
@@ -181,16 +183,18 @@ export function TopBar({
                       </svg>
                     )}
                     <span
-                      className={`inline-flex items-center gap-1 overflow-hidden whitespace-nowrap transition-all duration-200 ease-out motion-reduce:transition-none ${
+                      className={`inline-grid items-center transition-[grid-template-columns,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
                         contextPopoverOpen
-                          ? "ml-1.5 max-w-[140px] opacity-100"
-                          : "ml-0 max-w-0 opacity-0 group-hover/ctx:ml-1.5 group-hover/ctx:max-w-[140px] group-hover/ctx:opacity-100 group-focus-visible/ctx:ml-1.5 group-focus-visible/ctx:max-w-[140px] group-focus-visible/ctx:opacity-100"
+                          ? "ml-1.5 grid-cols-[1fr] opacity-100"
+                          : "ml-0 grid-cols-[0fr] opacity-0 group-hover/ctx:ml-1.5 group-hover/ctx:grid-cols-[1fr] group-hover/ctx:opacity-100 group-focus-visible/ctx:ml-1.5 group-focus-visible/ctx:grid-cols-[1fr] group-focus-visible/ctx:opacity-100"
                       }`}
                     >
-                      <span>{contextUsage.rawPercent}%</span>
-                      <span className="hidden text-[var(--ink-muted)] sm:inline">
-                        · {contextUsage.isExact ? "" : "~"}
-                        {formatTokenCount(contextUsage.tokens)}
+                      <span className="inline-flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap">
+                        <span>{contextUsage.rawPercent}%</span>
+                        <span className="hidden text-[var(--ink-muted)] sm:inline">
+                          · {contextUsage.isExact ? "" : "~"}
+                          {formatTokenCount(contextUsage.tokens)}
+                        </span>
                       </span>
                     </span>
                   </button>
