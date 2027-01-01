@@ -2,17 +2,32 @@
 
 import { ArrowRight, PlugZap } from "lucide-react";
 
+export const WELCOME_GREETINGS = [
+  "Hôm nay bạn dự định làm gì?",
+  "Bạn đang nghĩ gì thế?",
+  "Chúng ta bắt đầu từ đâu nhỉ?",
+  "Tôi có thể giúp gì cho bạn hôm nay?",
+  "Có ý tưởng nào muốn bàn cùng nhau không?",
+  "Hôm nay bạn muốn khám phá điều gì?",
+  "Sẵn sàng chưa? Cứ hỏi bất cứ điều gì nhé.",
+  "Bạn cần giải quyết việc gì trước tiên?",
+  "Hôm nay có bài toán nào thú vị không?",
+  "Kể tôi nghe điều bạn đang tìm kiếm đi.",
+] as const;
+
 export function WelcomeScreen({
   isConfigured,
   onOpenSettings,
+  greeting,
 }: {
   isConfigured: boolean;
   onOpenSettings: () => void;
+  greeting?: string;
 }) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-3 pb-6 sm:px-4">
       <h1 className="text-center text-2xl font-medium tracking-tight text-[var(--ink-primary)] sm:text-[28px]">
-        Hôm nay bạn dự định làm gì?
+        {greeting || WELCOME_GREETINGS[0]}
       </h1>
 
       {!isConfigured && (

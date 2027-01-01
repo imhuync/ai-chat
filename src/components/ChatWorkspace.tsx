@@ -49,13 +49,23 @@ import { extractLibraryItems } from "@/lib/library";
 import { estimateConversationContext } from "@/lib/context-window";
 import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
-import { WelcomeScreen } from "./WelcomeScreen";
+import { WELCOME_GREETINGS, WelcomeScreen } from "./WelcomeScreen";
 import { MessageItem } from "./MessageItem";
 import { ChatComposer } from "./ChatComposer";
 import { SettingsModal } from "./SettingsModal";
 import { AuthModal } from "./AuthModal";
 import { LibraryView } from "./LibraryView";
 import { ChatMinimap } from "./ChatMinimap";
+
+function pickNextGreetingIndex(prev: number): number {
+  const len = WELCOME_GREETINGS.length;
+  if (len <= 1) return 0;
+  let next = prev;
+  while (next === prev) {
+    next = Math.floor(Math.random() * len);
+  }
+  return next;
+}
 
 const EMPTY_SERVER_CONFIG: ServerConfigInfo = {
   hasServerApiKey: false,
@@ -235,6 +245,11 @@ export function ChatWorkspace({
   );
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [focusTrigger, setFocusTrigger] = useState(0);
+  const [greetingIndex, setGreetingIndex] = useState(0);
+
+  useEffect(() => {
+    setGreetingIndex(Math.floor(Math.random() * WELCOME_GREETINGS.length));
+  }, []);
   const [scrollTrigger, setScrollTrigger] = useState(
     initialActiveId ? 1 : 0,
   );
@@ -960,6 +975,7 @@ export function ChatWorkspace({
     setActiveId(null);
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
+    setGreetingIndex((prev) => pickNextGreetingIndex(prev));
     setFocusTrigger((n) => n + 1);
   }, [stopStreaming]);
 
@@ -2511,6 +2527,7 @@ export function ChatWorkspace({
                   <WelcomeScreen
                     isConfigured={isConfigured}
                     onOpenSettings={() => setSettingsOpen(true)}
+                    greeting={WELCOME_GREETINGS[greetingIndex]}
                   />
                 </div>
 
