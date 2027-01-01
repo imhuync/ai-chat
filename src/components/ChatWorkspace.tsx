@@ -210,6 +210,11 @@ export function ChatWorkspace({
   const [scrollTrigger, setScrollTrigger] = useState(
     initialActiveId ? 1 : 0,
   );
+  const [composerDraft, setComposerDraft] = useState<{
+    id: number;
+    text: string;
+    attachments?: MessageAttachment[];
+  } | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -1370,6 +1375,38 @@ export function ChatWorkspace({
     [activeConversation, currentModel, scheduleConversationSync, streamCompletion],
   );
 
+  const handleUndoToMessage = useCallback(
+    (messageId: string) => {
+      if (!activeConversation) return;
+      stopStreaming();
+      const idx = activeConversation.messages.findIndex(
+        (m) => m.id === messageId,
+      );
+      if (idx === -1) return;
+
+      const target = activeConversation.messages[idx];
+      const nextMessages = activeConversation.messages.slice(0, idx);
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === activeConversation.id
+            ? {
+                ...c,
+                updatedAt: Date.now(),
+                messages: nextMessages,
+              }
+            : c,
+        ),
+      );
+      scheduleConversationSync(activeConversation.id, true);
+      setComposerDraft({
+        id: Date.now(),
+        text: target.content,
+        attachments: target.attachments,
+      });
+    },
+    [activeConversation, scheduleConversationSync, stopStreaming],
+  );
+
   const handleRenameConversation = useCallback(
     (id: string, title: string) => {
       manuallyRenamedIdsRef.current.add(id);
@@ -1555,6 +1592,11 @@ export function ChatWorkspace({
                             ? handleEditUserMessage
                             : undefined
                         }
+                        onUndoToMessage={
+                          msg.role === "user" && !isStreaming
+                            ? handleUndoToMessage
+                            : undefined
+                        }
                         onOpenSettings={() => setSettingsOpen(true)}
                       />
                     </div>
@@ -1584,6 +1626,7 @@ export function ChatWorkspace({
               onSend={handleSend}
               onStop={stopStreaming}
               focusTrigger={focusTrigger}
+              externalDraft={composerDraft}
             />
           </>
         )}

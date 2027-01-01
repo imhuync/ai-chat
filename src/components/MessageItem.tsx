@@ -17,6 +17,7 @@ import {
   Pencil,
   RefreshCw,
   Settings,
+  Undo2,
   X,
   XCircle,
 } from "lucide-react";
@@ -161,12 +162,14 @@ export const MessageItem = memo(function MessageItem({
   isStreaming,
   onRegenerate,
   onEditUserMessage,
+  onUndoToMessage,
   onOpenSettings,
 }: {
   message: ChatMessage;
   isStreaming: boolean;
   onRegenerate?: () => void;
   onEditUserMessage?: (messageId: string, newContent: string) => void;
+  onUndoToMessage?: (messageId: string) => void;
   onOpenSettings: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -463,6 +466,21 @@ export const MessageItem = memo(function MessageItem({
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
+          )}
+          {onUndoToMessage && (
+            <div className="group/undo relative">
+              <div className="pointer-events-none absolute -top-9 right-0 z-20 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] opacity-0 shadow-[var(--shadow-popover)] transition-opacity duration-150 group-hover/undo:opacity-100 group-focus-within/undo:opacity-100">
+                Hoàn tác về điểm này
+              </div>
+              <button
+                type="button"
+                onClick={() => onUndoToMessage(message.id)}
+                aria-label="Hoàn tác về điểm này"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
           )}
         </div>
       </div>

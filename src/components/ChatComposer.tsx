@@ -85,6 +85,7 @@ export function ChatComposer({
   onSend,
   onStop,
   focusTrigger,
+  externalDraft,
 }: {
   isStreaming: boolean;
   onSend: (
@@ -94,6 +95,11 @@ export function ChatComposer({
   ) => void;
   onStop: () => void;
   focusTrigger?: number;
+  externalDraft?: {
+    id: number;
+    text: string;
+    attachments?: MessageAttachment[];
+  } | null;
 }) {
   const [value, setValue] = useState("");
   const [parallelMode, setParallelMode] = useState(false);
@@ -122,6 +128,20 @@ export function ChatComposer({
       textareaRef.current?.focus();
     }
   }, [focusTrigger]);
+
+  useEffect(() => {
+    if (!externalDraft) return;
+    setValue(externalDraft.text);
+    setAttachments(externalDraft.attachments ?? []);
+    setErrorMsg(null);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    });
+  }, [externalDraft]);
 
   const parseDocumentOnServer = useCallback(async (file: File) => {
     const tempId = createId();
