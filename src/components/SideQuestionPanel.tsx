@@ -330,19 +330,27 @@ export function SideQuestionPanel({
         ref={scrollRef}
         className="chat-scroll flex-1 space-y-5 overflow-y-auto px-4 py-4"
       >
-        <div className="rounded-r-xl border-l-2 border-sky-500/70 bg-[var(--surface-subtle)]/70 px-3 py-2">
-          <p
-            className={`whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--ink-secondary)] ${
-              !quoteExpanded && isLongQuote ? "line-clamp-4" : ""
-            }`}
-          >
-            {quotedText}
-          </p>
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)]/70 px-3 py-2.5">
+          <div className="flex items-start gap-2">
+            <span
+              aria-hidden="true"
+              className="mt-0.5 shrink-0 font-serif text-base leading-none text-sky-500 dark:text-sky-400"
+            >
+              &ldquo;
+            </span>
+            <p
+              className={`min-w-0 flex-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-[var(--ink-secondary)] ${
+                !quoteExpanded && isLongQuote ? "line-clamp-4" : ""
+              }`}
+            >
+              {quotedText}
+            </p>
+          </div>
           {isLongQuote && (
             <button
               type="button"
               onClick={() => setQuoteExpanded((v) => !v)}
-              className="mt-1.5 inline-flex cursor-pointer items-center gap-0.5 text-[11px] font-medium text-sky-600 transition-colors hover:text-sky-500 dark:text-sky-400"
+              className="mt-1.5 inline-flex cursor-pointer items-center gap-0.5 pl-4 text-[11px] font-medium text-sky-600 transition-colors hover:text-sky-500 dark:text-sky-400"
             >
               {quoteExpanded ? (
                 <>
