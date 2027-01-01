@@ -68,7 +68,7 @@ export function TopBar({
   }, [contextPopoverOpen]);
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--surface-main)] px-3 sm:px-4">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2 bg-[var(--surface-main)] px-3 sm:px-4">
       {/* Left controls */}
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Mobile drawer button */}
