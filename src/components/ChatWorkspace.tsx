@@ -2316,6 +2316,34 @@ export function ChatWorkspace({
     !isStreaming &&
     isConfigured;
 
+  const isEmptyChat = hydrated && messages.length === 0;
+
+  const renderComposer = (centered: boolean) => (
+    <ChatComposer
+      centered={centered}
+      isStreaming={isStreaming}
+      onSend={handleSend}
+      onStop={stopStreaming}
+      focusTrigger={focusTrigger}
+      externalDraft={composerDraft}
+      currentModel={currentModel}
+      fetchedModels={fetchedModels}
+      modelsLoading={modelsLoading}
+      onSelectModel={handleSelectModel}
+      onRefreshModels={() => void handleRefreshModels()}
+      reasoningEffort={apiConfig.reasoningEffort ?? "default"}
+      onChangeReasoningEffort={(next) => {
+        setApiConfig((prev) => {
+          const updated = { ...prev, reasoningEffort: next };
+          if (userRef.current) {
+            void saveAccountApiConfig(updated);
+          }
+          return updated;
+        });
+      }}
+    />
+  );
+
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[var(--surface-main)]">
       <Sidebar
@@ -2428,11 +2456,12 @@ export function ChatWorkspace({
                 <div className="flex flex-1 items-center justify-center">
                   <Loader2 className="h-5 w-5 animate-spin text-[var(--ink-muted)]" />
                 </div>
-              ) : messages.length === 0 ? (
+              ) : isEmptyChat ? (
                 <WelcomeScreen
                   isConfigured={isConfigured}
                   onSelectPrompt={(prompt) => handleSend(prompt, [])}
                   onOpenSettings={() => setSettingsOpen(true)}
+                  composer={renderComposer(true)}
                 />
               ) : (
                 <div className="mx-auto w-full max-w-3xl space-y-6 px-3.5 py-6 sm:px-4">
@@ -2489,28 +2518,7 @@ export function ChatWorkspace({
               </button>
             )}
 
-            <ChatComposer
-              isStreaming={isStreaming}
-              onSend={handleSend}
-              onStop={stopStreaming}
-              focusTrigger={focusTrigger}
-              externalDraft={composerDraft}
-              currentModel={currentModel}
-              fetchedModels={fetchedModels}
-              modelsLoading={modelsLoading}
-              onSelectModel={handleSelectModel}
-              onRefreshModels={() => void handleRefreshModels()}
-              reasoningEffort={apiConfig.reasoningEffort ?? "default"}
-              onChangeReasoningEffort={(next) => {
-                setApiConfig((prev) => {
-                  const updated = { ...prev, reasoningEffort: next };
-                  if (userRef.current) {
-                    void saveAccountApiConfig(updated);
-                  }
-                  return updated;
-                });
-              }}
-            />
+            {!isEmptyChat && renderComposer(false)}
           </>
         )}
       </main>
