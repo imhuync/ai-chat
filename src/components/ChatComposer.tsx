@@ -1172,7 +1172,7 @@ export function ChatComposer({
                 disabled={!canSend}
                 aria-label="Gửi tin nhắn"
                 title={isParsing ? "Đang xử lý tệp đính kèm…" : "Gửi tin nhắn"}
-                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#0a84ff] text-white transition-colors hover:bg-[#0070e0] disabled:cursor-not-allowed disabled:bg-[var(--surface-hover)] disabled:text-[var(--ink-muted)]"
+                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--ink-primary)] text-[var(--surface-main)] transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[var(--surface-hover)] disabled:text-[var(--ink-muted)] disabled:opacity-100"
               >
                 <ArrowUp className="h-4 w-4 stroke-[2.25]" />
               </button>
