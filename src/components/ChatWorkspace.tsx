@@ -32,8 +32,10 @@ import {
   generateTitleFromPrompt,
   loadAccountShellCache,
   loadApiConfig,
+  loadCachedModels,
   saveAccountShellCache,
   saveApiConfig,
+  saveCachedModels,
 } from "@/lib/storage";
 import {
   clearAccountCacheAsync,
@@ -262,6 +264,7 @@ export function ChatWorkspace({
   const conversationsRef = useRef<Conversation[]>(initialConversations);
   const autoTitledIdsRef = useRef<Set<string>>(new Set());
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
+  const lastAutoFetchedModelsKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     userRef.current = user;
@@ -1115,31 +1118,76 @@ export function ChatWorkspace({
     }
   }, [cancelAllSyncTimers, serverConfig, stopStreaming]);
 
-  const handleRefreshModels = useCallback(async () => {
-    if (!isConfigured) return;
-    setModelsLoading(true);
-    setModelsError(null);
-    try {
-      const res = await fetch("/api/models", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiConfig }),
-      });
-      const data = (await res.json()) as {
-        models?: ModelInfo[];
-        error?: string;
-      };
-      if (!res.ok) {
-        setModelsError(data.error || "Không thể tải danh sách model.");
-        return;
+  const modelsCacheKey = useMemo(
+    () =>
+      apiConfig.mode === "server"
+        ? "server"
+        : apiConfig.baseUrl.trim().replace(/\/+$/, ""),
+    [apiConfig.mode, apiConfig.baseUrl],
+  );
+
+  const handleRefreshModels = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!isConfigured) return;
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setModelsLoading(true);
+        setModelsError(null);
       }
-      setFetchedModels(Array.isArray(data.models) ? data.models : []);
-    } catch {
-      setModelsError("Lỗi kết nối khi tải danh sách model.");
-    } finally {
-      setModelsLoading(false);
+      try {
+        const res = await fetch("/api/models", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiConfig }),
+        });
+        const data = (await res.json()) as {
+          models?: ModelInfo[];
+          error?: string;
+        };
+        if (!res.ok) {
+          if (!silent) {
+            setModelsError(data.error || "Không thể tải danh sách model.");
+          }
+          return;
+        }
+        const list = Array.isArray(data.models) ? data.models : [];
+        if (!silent || list.length > 0) {
+          setFetchedModels(list);
+          if (modelsCacheKey) {
+            saveCachedModels(modelsCacheKey, list);
+          }
+        }
+      } catch {
+        if (!silent) {
+          setModelsError("Lỗi kết nối khi tải danh sách model.");
+        }
+      } finally {
+        if (!silent) {
+          setModelsLoading(false);
+        }
+      }
+    },
+    [apiConfig, isConfigured, modelsCacheKey],
+  );
+
+  useEffect(() => {
+    if (!hydrated || !isConfigured || !modelsCacheKey) return;
+    const cached = loadCachedModels(modelsCacheKey);
+    const hasCachedModels = Boolean(cached && cached.models.length > 0);
+    if (hasCachedModels && cached) {
+      setFetchedModels(cached.models);
     }
-  }, [apiConfig, isConfigured]);
+
+    const isStale =
+      !cached ||
+      cached.models.length === 0 ||
+      Date.now() - cached.cachedAt > 24 * 60 * 60 * 1000;
+
+    if (isStale && lastAutoFetchedModelsKeyRef.current !== modelsCacheKey) {
+      lastAutoFetchedModelsKeyRef.current = modelsCacheKey;
+      void handleRefreshModels({ silent: hasCachedModels });
+    }
+  }, [hydrated, isConfigured, modelsCacheKey, handleRefreshModels]);
 
   const updateAssistantMessage = useCallback(
     (
@@ -2450,7 +2498,12 @@ export function ChatWorkspace({
             void saveAccountApiConfig(next);
           }
         }}
-        onModelsFetched={setFetchedModels}
+        onModelsFetched={(list) => {
+          setFetchedModels(list);
+          if (modelsCacheKey && list.length > 0) {
+            saveCachedModels(modelsCacheKey, list);
+          }
+        }}
         onExportAll={() => exportAllConversationsJson(conversations)}
         onClearAll={handleClearAll}
         conversationsCount={conversations.length}

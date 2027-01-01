@@ -2,6 +2,7 @@ import type {
   ApiConfig,
   AuthUser,
   Conversation,
+  ModelInfo,
   ServerConfigInfo,
   ThemeMode,
 } from "@/types/chat";
@@ -10,6 +11,7 @@ export const STORAGE_KEYS = {
   conversations: "ai-chat-conversations-v1",
   apiConfig: "ai-chat-api-config-v1",
   accountShell: "ai-chat-account-shell-v1",
+  modelsCache: "ai-chat-models-cache-v1",
   theme: "ai-chat-theme",
   sidebarOpen: "ai-chat-sidebar-open",
 } as const;
@@ -325,4 +327,54 @@ export function exportAllConversationsJson(conversations: Conversation[]): void 
     blob,
     `ai-chat-history-${new Date().toISOString().slice(0, 10)}.json`,
   );
+}
+
+interface ModelsCacheEntry {
+  models: ModelInfo[];
+  cachedAt: number;
+}
+
+export function loadCachedModels(
+  cacheKey: string,
+): ModelsCacheEntry | null {
+  if (typeof window === "undefined" || !cacheKey) return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.modelsCache);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, ModelsCacheEntry>;
+    const entry = map?.[cacheKey];
+    if (
+      !entry ||
+      !Array.isArray(entry.models) ||
+      typeof entry.cachedAt !== "number"
+    ) {
+      return null;
+    }
+    return {
+      models: entry.models.filter(
+        (m) => m && typeof m.id === "string" && m.id.trim().length > 0,
+      ),
+      cachedAt: entry.cachedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedModels(
+  cacheKey: string,
+  models: ModelInfo[],
+): void {
+  if (typeof window === "undefined" || !cacheKey) return;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.modelsCache);
+    const map = raw ? (JSON.parse(raw) as Record<string, ModelsCacheEntry>) : {};
+    map[cacheKey] = {
+      models,
+      cachedAt: Date.now(),
+    };
+    window.localStorage.setItem(STORAGE_KEYS.modelsCache, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
