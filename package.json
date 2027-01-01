@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
+    "@vercel/blob": "^3.0.1",
     "@vercel/functions": "^4.0.8",
     "dejavu-fonts-ttf": "^2.37.3",
     "docx": "^9.23.0",

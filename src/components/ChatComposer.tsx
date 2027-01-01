@@ -9,6 +9,7 @@ import {
   type DragEvent,
 } from "react";
 import { ArrowUp, Loader2, Paperclip, Square, X } from "lucide-react";
+import { upload } from "@vercel/blob/client";
 import type { MessageAttachment } from "@/types/chat";
 import { createId } from "@/lib/storage";
 import { formatFileSize } from "@/lib/api-utils";
@@ -80,73 +81,19 @@ function readFileAsText(file: File): Promise<string> {
   });
 }
 
-const IMAGE_COMPRESS_THRESHOLD_BYTES = 350 * 1024;
-const IMAGE_MAX_DIMENSION = 1600;
-const IMAGE_JPEG_QUALITY = 0.82;
-
-async function compressImageIfNeeded(file: File): Promise<{
-  dataUrl: string;
-  mimeType: string;
-  size: number;
-}> {
-  const originalDataUrl = await readFileAsDataUrl(file);
-  if (
-    file.size <= IMAGE_COMPRESS_THRESHOLD_BYTES ||
-    file.type === "image/svg+xml" ||
-    file.type === "image/gif"
-  ) {
-    return {
-      dataUrl: originalDataUrl,
-      mimeType: file.type,
-      size: file.size,
-    };
-  }
-
+async function uploadFileToBlob(file: File): Promise<string | null> {
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("image load failed"));
-      el.src = originalDataUrl;
+    const safeName = (file.name || "file")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80) || "file";
+    const blob = await upload(`uploads/${safeName}`, file, {
+      access: "public",
+      handleUploadUrl: "/api/upload",
     });
-
-    let { naturalWidth: width, naturalHeight: height } = img;
-    if (!width || !height) {
-      return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
-    }
-
-    if (width > IMAGE_MAX_DIMENSION || height > IMAGE_MAX_DIMENSION) {
-      const scale = Math.min(
-        IMAGE_MAX_DIMENSION / width,
-        IMAGE_MAX_DIMENSION / height,
-      );
-      width = Math.max(1, Math.round(width * scale));
-      height = Math.max(1, Math.round(height * scale));
-    }
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
-    }
-    ctx.drawImage(img, 0, 0, width, height);
-
-    const compressedDataUrl = canvas.toDataURL("image/jpeg", IMAGE_JPEG_QUALITY);
-    if (compressedDataUrl.length >= originalDataUrl.length) {
-      return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
-    }
-
-    const base64Len = compressedDataUrl.length - compressedDataUrl.indexOf(",") - 1;
-    const approxBytes = Math.round((base64Len * 3) / 4);
-    return {
-      dataUrl: compressedDataUrl,
-      mimeType: "image/jpeg",
-      size: approxBytes,
-    };
+    return blob.url;
   } catch {
-    return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
+    return null;
   }
 }
 
@@ -214,17 +161,19 @@ export function ChatComposer({
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const dataUrlPromise =
-        file.size <= 4 * 1024 * 1024
-          ? readFileAsDataUrl(file).catch(() => undefined)
-          : Promise.resolve(undefined);
-      const [res, dataUrl] = await Promise.all([
+      const blobUrlPromise = uploadFileToBlob(file);
+      const [res, blobUrl] = await Promise.all([
         fetch("/api/parse-file", {
           method: "POST",
           body: formData,
         }),
-        dataUrlPromise,
+        blobUrlPromise,
       ]);
+      const dataUrl =
+        blobUrl ??
+        (file.size <= 4 * 1024 * 1024
+          ? await readFileAsDataUrl(file).catch(() => undefined)
+          : undefined);
       const data = (await res.json()) as {
         name?: string;
         mimeType?: string;
@@ -278,19 +227,34 @@ export function ChatComposer({
             );
             continue;
           }
-          try {
-            const compressed = await compressImageIfNeeded(file);
-            added.push({
-              id: createId(),
-              name: file.name || "hinh-anh.png",
-              mimeType: compressed.mimeType,
-              kind: "image",
-              dataUrl: compressed.dataUrl,
-              size: compressed.size,
-            });
-          } catch {
-            setErrorMsg(`Không thể đọc tệp ảnh "${file.name}".`);
-          }
+          const tempId = createId();
+          const imageName = file.name || "hinh-anh.png";
+          setParsingFiles((prev) => [...prev, { id: tempId, name: imageName }]);
+          docPromises.push(
+            (async () => {
+              try {
+                const blobUrl = await uploadFileToBlob(file);
+                const dataUrl = blobUrl ?? (await readFileAsDataUrl(file));
+                setAttachments((prev) => [
+                  ...prev,
+                  {
+                    id: createId(),
+                    name: imageName,
+                    mimeType: file.type,
+                    kind: "image",
+                    dataUrl,
+                    size: file.size,
+                  },
+                ]);
+              } catch {
+                setErrorMsg(`Không thể đọc tệp ảnh "${imageName}".`);
+              } finally {
+                setParsingFiles((prev) =>
+                  prev.filter((item) => item.id !== tempId),
+                );
+              }
+            })(),
+          );
         } else if (isDocumentFile(file)) {
           if (file.size > MAX_DOCUMENT_BYTES) {
             setErrorMsg(
@@ -307,20 +271,36 @@ export function ChatComposer({
             );
             continue;
           }
-          try {
-            const dataUrl = await readFileAsDataUrl(file);
-            added.push({
-              id: createId(),
-              name: file.name,
-              mimeType: file.type || (audioFormat === "wav" ? "audio/wav" : "audio/mpeg"),
-              kind: "audio",
-              audioFormat,
-              dataUrl,
-              size: file.size,
-            });
-          } catch {
-            setErrorMsg(`Không thể đọc tệp âm thanh "${file.name}".`);
-          }
+          const tempId = createId();
+          setParsingFiles((prev) => [...prev, { id: tempId, name: file.name }]);
+          docPromises.push(
+            (async () => {
+              try {
+                const blobUrl = await uploadFileToBlob(file);
+                const dataUrl = blobUrl ?? (await readFileAsDataUrl(file));
+                setAttachments((prev) => [
+                  ...prev,
+                  {
+                    id: createId(),
+                    name: file.name,
+                    mimeType:
+                      file.type ||
+                      (audioFormat === "wav" ? "audio/wav" : "audio/mpeg"),
+                    kind: "audio",
+                    audioFormat,
+                    dataUrl,
+                    size: file.size,
+                  },
+                ]);
+              } catch {
+                setErrorMsg(`Không thể đọc tệp âm thanh "${file.name}".`);
+              } finally {
+                setParsingFiles((prev) =>
+                  prev.filter((item) => item.id !== tempId),
+                );
+              }
+            })(),
+          );
         } else if (isTextFile(file)) {
           if (file.size > MAX_TEXT_BYTES) {
             setErrorMsg(

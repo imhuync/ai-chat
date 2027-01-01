@@ -50,10 +50,10 @@ Quy định định dạng nội dung bên trong <ai-file>:
 - Với .csv, .md, .html, .json, .txt hoặc mã nguồn: xuất trực tiếp nội dung tệp thuần (không bọc thêm \`\`\` bên ngoài).
 Không dùng thẻ <ai-file> khi người dùng chỉ hỏi đáp thông thường.`;
 
-function formatMessagesForOpenAI(
+async function formatMessagesForOpenAI(
   messages: IncomingMessage[],
   systemPrompt?: string,
-): OpenAIMessage[] {
+): Promise<OpenAIMessage[]> {
   const formatted: OpenAIMessage[] = [];
 
   const trimmedSystem = systemPrompt?.trim();
@@ -118,9 +118,24 @@ function formatMessagesForOpenAI(
       }
       for (const audio of audioAttachments) {
         if (audio.dataUrl) {
-          const commaIdx = audio.dataUrl.indexOf(",");
-          const base64Data =
-            commaIdx >= 0 ? audio.dataUrl.slice(commaIdx + 1) : audio.dataUrl;
+          let base64Data = "";
+          if (
+            audio.dataUrl.startsWith("https://") ||
+            audio.dataUrl.startsWith("http://")
+          ) {
+            try {
+              const audioRes = await fetch(audio.dataUrl);
+              if (!audioRes.ok) continue;
+              const arrBuf = await audioRes.arrayBuffer();
+              base64Data = Buffer.from(arrBuf).toString("base64");
+            } catch {
+              continue;
+            }
+          } else {
+            const commaIdx = audio.dataUrl.indexOf(",");
+            base64Data =
+              commaIdx >= 0 ? audio.dataUrl.slice(commaIdx + 1) : audio.dataUrl;
+          }
           const format: "mp3" | "wav" =
             audio.audioFormat === "wav" ||
             audio.name.toLowerCase().endsWith(".wav")
@@ -248,7 +263,7 @@ export async function POST(req: Request) {
 
   const payload: Record<string, unknown> = {
     model,
-    messages: formatMessagesForOpenAI(rawMessages, body.systemPrompt),
+    messages: await formatMessagesForOpenAI(rawMessages, body.systemPrompt),
     stream: true,
   };
 
