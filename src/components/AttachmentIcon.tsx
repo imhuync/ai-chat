@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  FileArchive,
   FileAudio,
   FileCode,
   FileSpreadsheet,
@@ -20,6 +21,9 @@ export function AttachmentIcon({
   const lower = name.toLowerCase();
   if (kind === "audio" || /\.(mp3|wav)$/i.test(lower)) {
     return <FileAudio className={className} />;
+  }
+  if (/\.(zip|rar|7z|tar|gz)$/i.test(lower)) {
+    return <FileArchive className={className} />;
   }
   if (/\.(xlsx|xls|ods|csv)$/i.test(lower)) {
     return <FileSpreadsheet className={className} />;

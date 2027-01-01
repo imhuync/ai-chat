@@ -7,6 +7,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Download,
+  Loader2,
   Pencil,
   RefreshCw,
   Settings,
@@ -15,6 +17,7 @@ import {
 import type { ChatMessage } from "@/types/chat";
 import { formatFileSize, formatLatency } from "@/lib/api-utils";
 import { parseMessageSegments } from "@/lib/file-blocks";
+import { triggerBlobDownload } from "@/lib/library";
 import { AttachmentIcon } from "./AttachmentIcon";
 import { BrandMark } from "./BrandMark";
 import { FileCard } from "./FileCard";
@@ -34,6 +37,9 @@ export const MessageItem = memo(function MessageItem({
   onOpenSettings: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [bundlingZip, setBundlingZip] = useState(false);
+  const [bundledZip, setBundledZip] = useState(false);
+  const [bundleError, setBundleError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(message.content);
   const [reasoningOpen, setReasoningOpen] = useState(false);
@@ -353,24 +359,106 @@ export const MessageItem = memo(function MessageItem({
         )}
 
         {/* Markdown response content + generated downloadable file cards */}
-        {message.content &&
-          parseMessageSegments(message.content, isStreaming).map(
-            (segment, idx) =>
-              segment.type === "file" ? (
-                <FileCard
-                  key={`${message.id}-${segment.id}`}
-                  name={segment.name}
-                  title={segment.title}
-                  content={segment.content}
-                  complete={segment.complete}
-                />
-              ) : (
-                <MarkdownRenderer
-                  key={`${message.id}-md-${idx}`}
-                  content={segment.content}
-                />
-              ),
-          )}
+        {(() => {
+          if (!message.content) return null;
+          const segments = parseMessageSegments(message.content, isStreaming);
+          const fileSegments = segments.filter(
+            (s): s is Extract<(typeof segments)[number], { type: "file" }> =>
+              s.type === "file",
+          );
+          const canBundleZip =
+            !isStreaming &&
+            fileSegments.length >= 2 &&
+            fileSegments.every((f) => f.complete);
+
+          const handleBundleZip = async () => {
+            if (bundlingZip) return;
+            setBundleError(null);
+            setBundlingZip(true);
+            try {
+              const res = await fetch("/api/generate-file", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  name: "tai-lieu.zip",
+                  files: fileSegments.map((f) => ({
+                    name: f.name,
+                    title: f.title,
+                    content: f.content,
+                  })),
+                }),
+              });
+              if (!res.ok) {
+                let errMsg = "Không thể đóng gói tệp ZIP.";
+                try {
+                  const errJson = (await res.json()) as { error?: string };
+                  if (errJson.error) errMsg = errJson.error;
+                } catch {
+                  // Keep default error
+                }
+                setBundleError(errMsg);
+                return;
+              }
+              const blob = await res.blob();
+              triggerBlobDownload(blob, "tai-lieu.zip");
+              setBundledZip(true);
+              window.setTimeout(() => setBundledZip(false), 2000);
+            } catch {
+              setBundleError("Lỗi mạng khi đóng gói tệp ZIP.");
+            } finally {
+              setBundlingZip(false);
+            }
+          };
+
+          return (
+            <>
+              {segments.map((segment, idx) =>
+                segment.type === "file" ? (
+                  <FileCard
+                    key={`${message.id}-${segment.id}`}
+                    name={segment.name}
+                    title={segment.title}
+                    content={segment.content}
+                    complete={segment.complete}
+                  />
+                ) : (
+                  <MarkdownRenderer
+                    key={`${message.id}-md-${idx}`}
+                    content={segment.content}
+                  />
+                ),
+              )}
+              {canBundleZip && (
+                <div className="my-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleBundleZip()}
+                    disabled={bundlingZip}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-wait disabled:opacity-60"
+                  >
+                    {bundlingZip ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : bundledZip ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {bundledZip
+                        ? "Đã tải ZIP"
+                        : `Tải tất cả (${fileSegments.length} tệp .zip)`}
+                    </span>
+                  </button>
+                  {bundleError && (
+                    <span className="text-xs text-rose-600 dark:text-rose-400">
+                      {bundleError}
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
+          );
+        })()}
 
         {/* Aborted before first token */}
         {wasAbortedEmpty && (

@@ -18,6 +18,7 @@ import {
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
 import PptxGenJS from "pptxgenjs";
+import JSZip from "jszip";
 
 const MAX_INPUT_CHARS = 2_000_000;
 
@@ -955,20 +956,192 @@ async function generatePptxBuffer(
   return Buffer.from(arrayBuffer);
 }
 
+interface ZipEntryInput {
+  path: string;
+  content: string;
+  title?: string;
+}
+
+function sanitizeArchivePath(rawPath: string): string {
+  const cleaned = rawPath
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((segment) => segment.replace(/[\u0000-\u001f<>:"|?*]/g, "_").trim())
+    .filter((segment) => segment.length > 0 && segment !== "." && segment !== "..")
+    .join("/");
+  return cleaned || "file.txt";
+}
+
+function stripOuterCodeFenceForZip(raw: string): string {
+  const trimmed = raw.trim();
+  const match = /^```[a-zA-Z0-9_+-]*\r?\n([\s\S]*?)\r?\n```$/.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
+
+function parseZipEntries(rawContent: string): ZipEntryInput[] {
+  const cleaned = stripOuterCodeFenceForZip(rawContent);
+
+  try {
+    const parsed = JSON.parse(cleaned) as unknown;
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { files?: unknown }).files)
+        ? (parsed as { files: unknown[] }).files
+        : null;
+
+    if (rawList && rawList.length > 0) {
+      const entries: ZipEntryInput[] = [];
+      for (const item of rawList) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as {
+          path?: unknown;
+          name?: unknown;
+          content?: unknown;
+          title?: unknown;
+        };
+        const rawPath =
+          typeof obj.path === "string" && obj.path.trim()
+            ? obj.path.trim()
+            : typeof obj.name === "string" && obj.name.trim()
+              ? obj.name.trim()
+              : "";
+        if (!rawPath) continue;
+        const content =
+          typeof obj.content === "string"
+            ? obj.content
+            : obj.content === undefined || obj.content === null
+              ? ""
+              : JSON.stringify(obj.content, null, 2);
+        const title =
+          typeof obj.title === "string" && obj.title.trim()
+            ? obj.title.trim()
+            : undefined;
+        entries.push({ path: rawPath, content, title });
+      }
+      if (entries.length > 0) return entries;
+    }
+  } catch {
+    // Fall through to delimiter-based parser
+  }
+
+  // Fallback: sections delimited by `=== path/to/file.ext ===`
+  const delimiterRegex = /^===\s+([^\r\n]+?)\s+===\s*$/gm;
+  const matches = Array.from(cleaned.matchAll(delimiterRegex));
+  if (matches.length > 0) {
+    const entries: ZipEntryInput[] = [];
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      const filePath = (m[1] || "").trim();
+      const startIdx = (m.index ?? 0) + m[0].length;
+      const endIdx =
+        i + 1 < matches.length ? (matches[i + 1].index ?? cleaned.length) : cleaned.length;
+      if (!filePath) continue;
+      entries.push({
+        path: filePath,
+        content: cleaned.slice(startIdx, endIdx).replace(/^\r?\n/, "").replace(/\r?\n$/, ""),
+      });
+    }
+    if (entries.length > 0) return entries;
+  }
+
+  return [{ path: "README.txt", content: rawContent }];
+}
+
+function deduplicateArchivePaths(entries: ZipEntryInput[]): ZipEntryInput[] {
+  const used = new Map<string, number>();
+  return entries.map((entry) => {
+    const safePath = sanitizeArchivePath(entry.path);
+    const count = used.get(safePath) ?? 0;
+    used.set(safePath, count + 1);
+    if (count === 0) return { ...entry, path: safePath };
+
+    const lastSlash = safePath.lastIndexOf("/");
+    const dir = lastSlash >= 0 ? safePath.slice(0, lastSlash + 1) : "";
+    const base = lastSlash >= 0 ? safePath.slice(lastSlash + 1) : safePath;
+    const dot = base.lastIndexOf(".");
+    const nextBase =
+      dot > 0
+        ? `${base.slice(0, dot)}-${count + 1}${base.slice(dot)}`
+        : `${base}-${count + 1}`;
+    return { ...entry, path: `${dir}${nextBase}` };
+  });
+}
+
+async function buildSingleBinaryOrTextEntry(
+  entry: ZipEntryInput,
+): Promise<{ path: string; data: Buffer | string }> {
+  const ext = entry.path.split(".").pop()?.toLowerCase() || "";
+  if (ext === "xlsx" || ext === "docx" || ext === "pdf" || ext === "pptx") {
+    try {
+      let buffer: Buffer;
+      if (ext === "xlsx") {
+        buffer = generateXlsxBuffer(entry.content, entry.title);
+      } else if (ext === "docx") {
+        buffer = await generateDocxBuffer(entry.content);
+      } else if (ext === "pdf") {
+        buffer = await generatePdfBuffer(entry.content);
+      } else {
+        buffer = await generatePptxBuffer(entry.content, entry.title);
+      }
+      return { path: entry.path, data: buffer };
+    } catch {
+      // Fallback to raw text content if nested binary generation fails
+    }
+  }
+  const data = ext === "csv" ? `\uFEFF${entry.content}` : entry.content;
+  return { path: entry.path, data };
+}
+
+async function generateZipBufferFromEntries(
+  rawEntries: ZipEntryInput[],
+): Promise<Buffer> {
+  const entries = deduplicateArchivePaths(rawEntries);
+  const resolved = await Promise.all(
+    entries.map((entry) => buildSingleBinaryOrTextEntry(entry)),
+  );
+  const zip = new JSZip();
+  for (const item of resolved) {
+    zip.file(item.path, item.data);
+  }
+  const nodeBuf = await zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+  return Buffer.from(nodeBuf);
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pdf: "application/pdf",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  zip: "application/zip",
 };
 
+interface BundleFilePayload {
+  name?: string;
+  path?: string;
+  title?: string;
+  content?: string;
+}
+
 export async function POST(req: Request) {
-  let body: { name?: string; title?: string; content?: string };
+  let body: {
+    name?: string;
+    title?: string;
+    content?: string;
+    files?: BundleFilePayload[];
+  };
   try {
     body = (await req.json()) as {
       name?: string;
       title?: string;
       content?: string;
+      files?: BundleFilePayload[];
     };
   } catch {
     return NextResponse.json(
@@ -980,15 +1153,10 @@ export async function POST(req: Request) {
   const rawName = typeof body.name === "string" ? body.name.trim() : "";
   const content = typeof body.content === "string" ? body.content : "";
   const title = typeof body.title === "string" ? body.title.trim() : undefined;
+  const incomingFiles = Array.isArray(body.files) ? body.files : null;
 
   if (!rawName) {
     return NextResponse.json({ error: "Thiếu tên tệp." }, { status: 400 });
-  }
-  if (content.length > MAX_INPUT_CHARS) {
-    return NextResponse.json(
-      { error: "Nội dung tệp quá lớn (tối đa 2 MB văn bản nguồn)." },
-      { status: 413 },
-    );
   }
 
   const filename = sanitizeFilename(rawName);
@@ -1001,6 +1169,69 @@ export async function POST(req: Request) {
     );
   }
 
+  if (ext === "zip" && incomingFiles && incomingFiles.length > 0) {
+    let totalChars = 0;
+    const entries: ZipEntryInput[] = [];
+    for (const file of incomingFiles) {
+      if (!file || typeof file !== "object") continue;
+      const entryPath =
+        typeof file.path === "string" && file.path.trim()
+          ? file.path.trim()
+          : typeof file.name === "string" && file.name.trim()
+            ? file.name.trim()
+            : "";
+      if (!entryPath) continue;
+      const entryContent = typeof file.content === "string" ? file.content : "";
+      totalChars += entryContent.length;
+      entries.push({
+        path: entryPath,
+        content: entryContent,
+        title:
+          typeof file.title === "string" && file.title.trim()
+            ? file.title.trim()
+            : undefined,
+      });
+    }
+    if (totalChars > MAX_INPUT_CHARS * 4) {
+      return NextResponse.json(
+        { error: "Tổng nội dung các tệp quá lớn để đóng gói ZIP." },
+        { status: 413 },
+      );
+    }
+    if (entries.length === 0) {
+      return NextResponse.json(
+        { error: "Không có tệp hợp lệ để đóng gói ZIP." },
+        { status: 400 },
+      );
+    }
+    try {
+      const buffer = await generateZipBufferFromEntries(entries);
+      const asciiFallback = toAsciiFallback(filename);
+      const encodedUtf8 = encodeURIComponent(filename);
+      return new Response(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": MIME_BY_EXT.zip,
+          "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`,
+          "Cache-Control": "no-store",
+        },
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return NextResponse.json(
+        { error: `Không thể tạo tệp ZIP: ${detail}` },
+        { status: 500 },
+      );
+    }
+  }
+
+  if (content.length > MAX_INPUT_CHARS) {
+    return NextResponse.json(
+      { error: "Nội dung tệp quá lớn (tối đa 2 MB văn bản nguồn)." },
+      { status: 413 },
+    );
+  }
+
   try {
     let buffer: Buffer;
     if (ext === "xlsx") {
@@ -1009,6 +1240,8 @@ export async function POST(req: Request) {
       buffer = await generateDocxBuffer(content);
     } else if (ext === "pdf") {
       buffer = await generatePdfBuffer(content);
+    } else if (ext === "zip") {
+      buffer = await generateZipBufferFromEntries(parseZipEntries(content));
     } else {
       buffer = await generatePptxBuffer(content, title);
     }

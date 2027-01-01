@@ -1,4 +1,10 @@
-export const BINARY_FILE_EXTENSIONS = new Set(["xlsx", "docx", "pdf", "pptx"]);
+export const BINARY_FILE_EXTENSIONS = new Set([
+  "xlsx",
+  "docx",
+  "pdf",
+  "pptx",
+  "zip",
+]);
 
 export type MessageSegment =
   | { type: "markdown"; content: string }

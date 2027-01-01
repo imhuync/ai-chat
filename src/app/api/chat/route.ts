@@ -33,7 +33,7 @@ interface OpenAIMessage {
 }
 
 const FILE_GENERATION_PROMPT = `[Khả năng tạo tệp tải xuống]
-Khi người dùng yêu cầu tạo, xuất hoặc gửi tệp để tải về (ví dụ: Excel .xlsx, Word .docx, PDF .pdf, PowerPoint .pptx, CSV, HTML, Markdown, JSON, mã nguồn...), hãy đặt toàn bộ nội dung tệp bên trong thẻ:
+Khi người dùng yêu cầu tạo, xuất hoặc gửi tệp để tải về (ví dụ: Excel .xlsx, Word .docx, PDF .pdf, PowerPoint .pptx, ZIP .zip, CSV, HTML, Markdown, JSON, mã nguồn...), hãy đặt toàn bộ nội dung tệp bên trong thẻ:
 <ai-file name="ten-tep.ext" title="Mô tả ngắn gọn">
 ...nội dung...
 </ai-file>
@@ -41,6 +41,7 @@ Quy định định dạng nội dung bên trong <ai-file>:
 - Với .xlsx: dùng JSON {"sheets":[{"name":"Tên sheet","rows":[["Cột 1","Cột 2"],["Giá trị 1",123]]}]} hoặc bảng Markdown.
 - Với .docx hoặc .pdf: dùng Markdown sạch (tiêu đề #, ##, ###, gạch đầu dòng, in đậm **...**, bảng |...|).
 - Với .pptx: dùng JSON {"slides":[{"title":"Tiêu đề","subtitle":"Phụ đề tùy chọn","bullets":["Ý 1","Ý 2"]}]} hoặc các slide Markdown ngăn cách bởi ---.
+- Với .zip: dùng JSON {"files":[{"path":"thu-muc/ten-tep.ext","content":"nội dung tệp"}]} (có thể chứa tệp mã nguồn, văn bản, hoặc .docx/.pdf/.xlsx/.pptx bên trong).
 - Với .csv, .md, .html, .json, .txt hoặc mã nguồn: xuất trực tiếp nội dung tệp thuần (không bọc thêm \`\`\` bên ngoài).
 Không dùng thẻ <ai-file> khi người dùng chỉ hỏi đáp thông thường.`;
 
