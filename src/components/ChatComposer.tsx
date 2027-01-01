@@ -80,6 +80,76 @@ function readFileAsText(file: File): Promise<string> {
   });
 }
 
+const IMAGE_COMPRESS_THRESHOLD_BYTES = 350 * 1024;
+const IMAGE_MAX_DIMENSION = 1600;
+const IMAGE_JPEG_QUALITY = 0.82;
+
+async function compressImageIfNeeded(file: File): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  size: number;
+}> {
+  const originalDataUrl = await readFileAsDataUrl(file);
+  if (
+    file.size <= IMAGE_COMPRESS_THRESHOLD_BYTES ||
+    file.type === "image/svg+xml" ||
+    file.type === "image/gif"
+  ) {
+    return {
+      dataUrl: originalDataUrl,
+      mimeType: file.type,
+      size: file.size,
+    };
+  }
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("image load failed"));
+      el.src = originalDataUrl;
+    });
+
+    let { naturalWidth: width, naturalHeight: height } = img;
+    if (!width || !height) {
+      return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
+    }
+
+    if (width > IMAGE_MAX_DIMENSION || height > IMAGE_MAX_DIMENSION) {
+      const scale = Math.min(
+        IMAGE_MAX_DIMENSION / width,
+        IMAGE_MAX_DIMENSION / height,
+      );
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const compressedDataUrl = canvas.toDataURL("image/jpeg", IMAGE_JPEG_QUALITY);
+    if (compressedDataUrl.length >= originalDataUrl.length) {
+      return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
+    }
+
+    const base64Len = compressedDataUrl.length - compressedDataUrl.indexOf(",") - 1;
+    const approxBytes = Math.round((base64Len * 3) / 4);
+    return {
+      dataUrl: compressedDataUrl,
+      mimeType: "image/jpeg",
+      size: approxBytes,
+    };
+  } catch {
+    return { dataUrl: originalDataUrl, mimeType: file.type, size: file.size };
+  }
+}
+
 export function ChatComposer({
   isStreaming,
   onSend,
@@ -209,14 +279,14 @@ export function ChatComposer({
             continue;
           }
           try {
-            const dataUrl = await readFileAsDataUrl(file);
+            const compressed = await compressImageIfNeeded(file);
             added.push({
               id: createId(),
               name: file.name || "hinh-anh.png",
-              mimeType: file.type,
+              mimeType: compressed.mimeType,
               kind: "image",
-              dataUrl,
-              size: file.size,
+              dataUrl: compressed.dataUrl,
+              size: compressed.size,
             });
           } catch {
             setErrorMsg(`Không thể đọc tệp ảnh "${file.name}".`);

@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ArrowDown, Loader2 } from "lucide-react";
+import { AlertCircle, ArrowDown, Loader2, RefreshCw, X } from "lucide-react";
 import type {
   ApiConfig,
   AuthUser,
@@ -148,6 +148,25 @@ function persistAccountCache(params: {
   });
 }
 
+const MAX_SYNC_DATA_URL_CHARS = 150_000;
+
+function stripOversizedDataUrls(conv: Conversation): Conversation {
+  return {
+    ...conv,
+    messages: conv.messages.map((msg) => {
+      if (!msg.attachments || msg.attachments.length === 0) return msg;
+      return {
+        ...msg,
+        attachments: msg.attachments.map((att) =>
+          att.dataUrl && att.dataUrl.length > MAX_SYNC_DATA_URL_CHARS
+            ? { ...att, dataUrl: undefined }
+            : att,
+        ),
+      };
+    }),
+  };
+}
+
 function isGenericGreetingTitle(title: string): boolean {
   return /^(xin\s*chào|chào(\s+bạn)?|hello|hi|hey|alo|test|cuộc trò chuyện mới)[!.?\s…]*$/i.test(
     title.trim(),
@@ -222,6 +241,7 @@ export function ChatWorkspace({
     attachments?: MessageAttachment[];
   } | null>(null);
   const [autoTitlingId, setAutoTitlingId] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -229,6 +249,7 @@ export function ChatWorkspace({
   const userRef = useRef<AuthUser | null>(initialUser);
   const activeIdRef = useRef<string | null>(initialActiveId);
   const syncTimersRef = useRef<Map<string, number>>(new Map());
+  const unsyncedIdsRef = useRef<Set<string>>(new Set());
   const conversationsRef = useRef<Conversation[]>(initialConversations);
   const autoTitledIdsRef = useRef<Set<string>>(new Set());
   const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
@@ -256,20 +277,70 @@ export function ChatWorkspace({
   }, []);
 
   const syncConversationToServer = useCallback(
-    async (conv: Conversation) => {
-      if (!userRef.current) return;
+    async (conv: Conversation): Promise<boolean> => {
+      if (!userRef.current) return true;
       try {
-        await fetch("/api/conversations", {
+        let res = await fetch("/api/conversations", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ conversation: conv }),
         });
+
+        if (res.status === 413) {
+          const compact = stripOversizedDataUrls(conv);
+          res = await fetch("/api/conversations", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ conversation: compact }),
+          });
+          if (res.ok) {
+            unsyncedIdsRef.current.delete(conv.id);
+            setSyncError(
+              "Đoạn chat có nhiều ảnh/tệp lớn (>4.5 MB): đã đồng bộ toàn bộ nội dung văn bản lên máy chủ (các ảnh quá lớn chỉ lưu tạm trên thiết bị này).",
+            );
+            return true;
+          }
+        }
+
+        if (!res.ok) {
+          unsyncedIdsRef.current.add(conv.id);
+          setSyncError(
+            `Không thể đồng bộ cuộc trò chuyện lên máy chủ (HTTP ${res.status}). Dữ liệu vẫn được giữ trên trình duyệt.`,
+          );
+          return false;
+        }
+
+        unsyncedIdsRef.current.delete(conv.id);
+        if (unsyncedIdsRef.current.size === 0) {
+          setSyncError(null);
+        }
+        return true;
       } catch {
-        // Ignore transient network errors
+        unsyncedIdsRef.current.add(conv.id);
+        setSyncError(
+          "Không thể đồng bộ cuộc trò chuyện lên máy chủ (lỗi mạng). Dữ liệu vẫn được giữ trên trình duyệt.",
+        );
+        return false;
       }
     },
     [],
   );
+
+  const retryUnsyncedConversations = useCallback(async () => {
+    if (!userRef.current) return;
+    const ids = Array.from(unsyncedIdsRef.current);
+    const targets =
+      ids.length > 0
+        ? conversationsRef.current.filter((c) => ids.includes(c.id))
+        : activeIdRef.current
+          ? conversationsRef.current.filter((c) => c.id === activeIdRef.current)
+          : [];
+    if (targets.length === 0) {
+      setSyncError(null);
+      return;
+    }
+    await Promise.all(targets.map((c) => syncConversationToServer(c)));
+  }, [syncConversationToServer]);
 
   const scheduleConversationSync = useCallback(
     (convId: string, immediate = false) => {
@@ -514,24 +585,51 @@ export function ChatWorkspace({
                 ?.messages.length ?? 0)
             : 0;
 
+          const unsyncedIds = unsyncedIdsRef.current;
+          const mergedServerConversations = (() => {
+            if (unsyncedIds.size === 0) return accountConversations;
+            const localById = new Map(
+              conversationsRef.current.map((c) => [c.id, c]),
+            );
+            const seen = new Set<string>();
+            const merged: Conversation[] = [];
+            for (const srv of accountConversations) {
+              seen.add(srv.id);
+              const local = localById.get(srv.id);
+              if (local && unsyncedIds.has(srv.id)) {
+                merged.push(local);
+              } else {
+                merged.push(srv);
+              }
+            }
+            for (const id of unsyncedIds) {
+              if (!seen.has(id)) {
+                const local = localById.get(id);
+                if (local) merged.push(local);
+              }
+            }
+            merged.sort((a, b) => b.updatedAt - a.updatedAt);
+            return merged;
+          })();
+
           const effectiveConversations = hasLocalEdits
             ? conversationsRef.current
-            : accountConversations;
+            : mergedServerConversations;
 
           let nextActiveId = prevActiveId;
           if (!hasLocalEdits) {
-            setConversations(accountConversations);
-            conversationsRef.current = accountConversations;
+            setConversations(mergedServerConversations);
+            conversationsRef.current = mergedServerConversations;
             fullConversationsLoadedRef.current = true;
             nextActiveId = pickActiveId(
-              accountConversations,
+              mergedServerConversations,
               prevActiveId || readSavedActiveId(),
             );
             setActiveId(nextActiveId);
             activeIdRef.current = nextActiveId;
 
             const nextActiveCount = nextActiveId
-              ? (accountConversations.find((c) => c.id === nextActiveId)
+              ? (mergedServerConversations.find((c) => c.id === nextActiveId)
                   ?.messages.length ?? 0)
               : 0;
             // Only snap-scroll if active chat changed or grew from shell placeholder
@@ -1620,6 +1718,35 @@ export function ChatWorkspace({
           }}
           isConfigured={isConfigured}
         />
+
+        {syncError && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-300/70 bg-amber-50/90 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200 sm:px-4">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="truncate sm:whitespace-normal">{syncError}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {unsyncedIdsRef.current.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void retryUnsyncedConversations()}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100/70 dark:border-amber-500/40 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-500/20"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Thử đồng bộ lại</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                aria-label="Đóng cảnh báo đồng bộ"
+                className="cursor-pointer rounded p-1 opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {activeView === "library" ? (
           <LibraryView
