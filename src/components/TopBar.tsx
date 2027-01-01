@@ -9,7 +9,7 @@ import {
   Menu,
   Minimize2,
   PanelLeftOpen,
-  Plus,
+  SquarePen,
 } from "lucide-react";
 import {
   formatTokenCount,
@@ -100,7 +100,7 @@ export function TopBar({
               title="Cuộc trò chuyện mới"
               className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
-              <Plus className="h-4 w-4" />
+              <SquarePen className="h-4 w-4" />
             </button>
           </div>
         )}

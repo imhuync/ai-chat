@@ -12,7 +12,7 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plus,
+  SquarePen,
   Search,
   Settings,
   Sparkles,
@@ -211,7 +211,7 @@ export function Sidebar({
           }}
           className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2.5 text-sm font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
         >
-          <Plus className="h-4 w-4 text-[var(--accent)]" />
+          <SquarePen className="h-4 w-4 text-[var(--accent)]" />
           <span>Cuộc trò chuyện mới</span>
         </button>
 
