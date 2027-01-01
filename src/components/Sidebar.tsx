@@ -178,7 +178,7 @@ export function Sidebar({
       {/* Header */}
       <div className="flex h-14 shrink-0 items-center justify-between px-3">
         <span className="px-1.5 font-brand text-[19px] leading-none font-bold tracking-[-0.025em] text-[var(--ink-primary)] select-none">
-          PaiChat
+          P.aiChat
         </span>
         <button
           type="button"

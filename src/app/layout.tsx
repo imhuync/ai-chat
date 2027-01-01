@@ -23,7 +23,7 @@ const plusJakartaSans = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "PaiChat — Trợ lý AI",
+  title: "P.aiChat — Trợ lý AI",
   description:
     "Giao diện trò chuyện AI hiện đại kết nối API bên ngoài tương thích OpenAI (Deploy Portal, LiteLLM, OpenRouter, OpenAI, Gemini, Ollama).",
 };
