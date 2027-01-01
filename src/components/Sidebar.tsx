@@ -177,8 +177,8 @@ export function Sidebar({
     <div className="flex h-full w-[268px] flex-col bg-[var(--surface-sidebar)] text-[var(--ink-primary)]">
       {/* Header */}
       <div className="flex h-14 shrink-0 items-center justify-between px-3">
-        <span className="px-1.5 text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
-          AI Chat
+        <span className="px-1.5 font-brand text-[19px] leading-none font-bold tracking-[-0.025em] text-[var(--ink-primary)] select-none">
+          PineChat
         </span>
         <button
           type="button"
