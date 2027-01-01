@@ -308,13 +308,6 @@ export const MessageItem = memo(function MessageItem({
     }
   }, [isEditing]);
 
-  // Auto-open reasoning panel while reasoning is actively streaming without content yet
-  useEffect(() => {
-    if (isStreaming && message.reasoning && !message.content) {
-      setReasoningOpen(true);
-    }
-  }, [isStreaming, message.reasoning, message.content]);
-
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(message.content || message.error || "");
