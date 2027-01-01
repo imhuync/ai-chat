@@ -608,8 +608,8 @@ export function ChatComposer({
                     ),
                   );
               const ratio = sliderIndex / 3;
-              const thumbLeft = `calc(16px + (100% - 32px) * ${ratio})`;
-              const fillWidth = `calc(32px + (100% - 32px) * ${ratio})`;
+              const thumbLeft = `calc(12px + (100% - 24px) * ${ratio})`;
+              const fillWidth = `calc(24px + (100% - 24px) * ${ratio})`;
 
               return (
                 <div ref={effortMenuRef} className="relative min-w-0">
@@ -645,11 +645,11 @@ export function ChatComposer({
                     <div
                       role="dialog"
                       aria-label="Chọn mức độ suy nghĩ và mô hình"
-                      className="absolute bottom-full right-0 z-30 mb-2.5 w-64 overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5 shadow-[var(--shadow-popover)]"
+                      className="absolute bottom-full right-0 z-30 mb-2 w-[276px] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-3 py-2.5 shadow-[var(--shadow-popover)]"
                     >
                       {popoverView === "effort" ? (
                         <div>
-                          <div className="text-center text-sm font-semibold text-[#0a84ff] dark:text-[#4ea8ff]">
+                          <div className="text-center text-[13px] font-semibold leading-tight text-[#0a84ff] dark:text-[#4ea8ff]">
                             {effortLabel}
                           </div>
 
@@ -669,20 +669,20 @@ export function ChatComposer({
                               }}
                               disabled={!onSelectModel}
                               title={currentModel || undefined}
-                              className="inline-flex max-w-full cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:hover:bg-transparent"
+                              className="inline-flex max-w-full cursor-pointer items-center gap-0.5 rounded-md px-1 py-0.5 text-[11px] leading-tight text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:hover:bg-transparent"
                             >
                               <span className="truncate">
                                 {compactModel || "Chọn mô hình"}
                               </span>
                               {onSelectModel && (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
                               )}
                             </button>
                           </div>
 
                           {onChangeReasoningEffort && (
-                            <div className="mt-3.5">
-                              <div className="relative flex h-8 w-full items-center rounded-full bg-[var(--surface-hover)]">
+                            <div className="mt-2.5">
+                              <div className="relative flex h-6 w-full items-center rounded-full bg-[var(--surface-hover)]">
                                 {/* Filled track */}
                                 <div
                                   style={{ width: fillWidth }}
@@ -701,11 +701,11 @@ export function ChatComposer({
                                       key={stop.value}
                                       aria-hidden="true"
                                       style={{
-                                        left: `calc(16px + (100% - 32px) * ${dotRatio})`,
+                                        left: `calc(12px + (100% - 24px) * ${dotRatio})`,
                                       }}
-                                      className={`pointer-events-none absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
+                                      className={`pointer-events-none absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
                                         activeDot
-                                          ? "bg-white/45"
+                                          ? "bg-white/50"
                                           : "bg-[var(--ink-muted)]/40"
                                       }`}
                                     />
@@ -715,7 +715,7 @@ export function ChatComposer({
                                 <span
                                   aria-hidden="true"
                                   style={{ left: thumbLeft }}
-                                  className="pointer-events-none absolute top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-md ring-1 ring-black/10 transition-[left] duration-150"
+                                  className="pointer-events-none absolute top-1/2 h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-md ring-1 ring-black/10 transition-[left] duration-150"
                                 />
                                 {/* Accessible range input overlay */}
                                 <input
@@ -736,39 +736,6 @@ export function ChatComposer({
                                   className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                                 />
                               </div>
-
-                              <div className="mt-2 flex items-center justify-between px-1 text-[10px] text-[var(--ink-muted)]">
-                                {EFFORT_SLIDER_STOPS.map((stop) => (
-                                  <button
-                                    key={stop.value}
-                                    type="button"
-                                    onClick={() =>
-                                      onChangeReasoningEffort(stop.value)
-                                    }
-                                    className={`cursor-pointer transition-colors hover:text-[var(--ink-primary)] ${
-                                      reasoningEffort === stop.value
-                                        ? "font-semibold text-[#0a84ff] dark:text-[#4ea8ff]"
-                                        : ""
-                                    }`}
-                                  >
-                                    {stop.label}
-                                  </button>
-                                ))}
-                              </div>
-
-                              {!isDefault && (
-                                <div className="mt-2 flex justify-center border-t border-[var(--border-subtle)]/70 pt-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onChangeReasoningEffort("default")
-                                    }
-                                    className="cursor-pointer text-[11px] font-medium text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
-                                  >
-                                    Đặt lại mặc định
-                                  </button>
-                                </div>
-                              )}
                             </div>
                           )}
                         </div>
