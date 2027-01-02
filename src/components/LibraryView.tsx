@@ -48,31 +48,31 @@ function getFileExtension(name: string): string {
   return ext.slice(0, 8) || "FILE";
 }
 
-function uploadRawFileWithProgress(
-  uploadUrl: string,
-  file: File,
-  onProgress: (percent: number) => void,
+function uploadRawChunkWithProgress(
+  url: string,
+  chunk: Blob,
+  onLoaded: (loadedBytes: number) => void,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", uploadUrl, true);
+    xhr.open("PUT", url, true);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      if (event.lengthComputable) {
+        onLoaded(event.loaded);
       }
     };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
-        reject(new Error(`Upload failed with HTTP ${xhr.status}`));
+        reject(new Error(`Tải lên thất bại (HTTP ${xhr.status})`));
       }
     };
-    xhr.onerror = () => reject(new Error("Network error during upload"));
-    xhr.onabort = () => reject(new Error("Upload cancelled"));
-    // Send exact File bytes with zero encoding/compression
-    xhr.send(file);
+    xhr.onerror = () => reject(new Error("Lỗi mạng khi tải tệp lên."));
+    xhr.onabort = () => reject(new Error("Đã hủy tải lên."));
+    // Send exact raw binary slice with zero encoding/compression
+    xhr.send(chunk);
   });
 }
 
@@ -193,27 +193,56 @@ export function LibraryView({
             }),
           });
           const initData = (await initRes.json().catch(() => ({}))) as {
-            uploadUrl?: string;
+            chunkSize?: number;
+            totalParts?: number;
             file?: StoredLibraryFile & { r2Key?: string };
             error?: string;
           };
-          if (!initRes.ok || !initData.uploadUrl || !initData.file) {
+          if (!initRes.ok || !initData.file) {
             throw new Error(
               initData.error || `Không thể khởi tạo tải lên "${file.name}".`,
             );
           }
 
-          await uploadRawFileWithProgress(
-            initData.uploadUrl,
-            file,
-            (progress) => {
+          const chunkSize = initData.chunkSize || 3 * 1024 * 1024;
+          const totalParts = Math.max(
+            1,
+            initData.totalParts || Math.ceil(file.size / chunkSize),
+          );
+          const totalSize = Math.max(1, file.size);
+          let uploadedBytes = 0;
+
+          for (let part = 0; part < totalParts; part++) {
+            const start = part * chunkSize;
+            const end = Math.min(file.size, start + chunkSize);
+            const slice = file.slice(start, end);
+            const chunkUrl = `/api/library/files/chunk?id=${encodeURIComponent(
+              initData.file.id,
+            )}&part=${part}&total=${totalParts}&name=${encodeURIComponent(
+              file.name,
+            )}`;
+            await uploadRawChunkWithProgress(chunkUrl, slice, (loaded) => {
+              const progress = Math.min(
+                100,
+                Math.round(((uploadedBytes + loaded) / totalSize) * 100),
+              );
               setUploadingQueue((prev) =>
                 prev.map((item) =>
                   item.id === tempId ? { ...item, progress } : item,
                 ),
               );
-            },
-          );
+            });
+            uploadedBytes += slice.size;
+            const progress = Math.min(
+              100,
+              Math.round((uploadedBytes / totalSize) * 100),
+            );
+            setUploadingQueue((prev) =>
+              prev.map((item) =>
+                item.id === tempId ? { ...item, progress } : item,
+              ),
+            );
+          }
 
           const saveRes = await fetch("/api/library/files", {
             method: "PUT",
@@ -249,22 +278,9 @@ export function LibraryView({
       setDownloadError(null);
       setDownloadingId(item.id);
       try {
-        const res = await fetch(
-          `/api/library/files/${encodeURIComponent(item.id)}`,
-          { cache: "no-store" },
-        );
-        const data = (await res.json().catch(() => ({}))) as {
-          downloadUrl?: string;
-          name?: string;
-          error?: string;
-        };
-        if (!res.ok || !data.downloadUrl) {
-          throw new Error(data.error || `Không thể tải xuống "${item.name}".`);
-        }
-
         const a = document.createElement("a");
-        a.href = data.downloadUrl;
-        a.download = data.name || item.name;
+        a.href = `/api/library/files/${encodeURIComponent(item.id)}?download=1`;
+        a.download = item.name;
         a.rel = "noopener";
         document.body.appendChild(a);
         a.click();

@@ -1,5 +1,6 @@
 import {
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -10,6 +11,7 @@ export const LIBRARY_RETENTION_DAYS = 30;
 export const LIBRARY_RETENTION_MS =
   LIBRARY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 export const MAX_LIBRARY_FILE_BYTES = 500 * 1024 * 1024; // 500 MB
+export const LIBRARY_CHUNK_BYTES = 3 * 1024 * 1024; // 3 MB (safely under Vercel 4.5 MB limit)
 
 interface R2Config {
   accountId: string;
@@ -70,7 +72,7 @@ export function sanitizeR2Filename(rawName: string): string {
   return cleaned.slice(0, 120) || "file";
 }
 
-function buildContentDisposition(filename: string): string {
+export function buildContentDisposition(filename: string): string {
   const asciiFallback =
     filename
       .replace(/[^\x20-\x7e]/g, "_")
@@ -83,6 +85,53 @@ function buildContentDisposition(filename: string): string {
   return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
+export function parseChunkedR2Key(
+  r2Key: string,
+): { prefix: string; partCount: number } | null {
+  const match = /^chunked:(\d+):(.+)$/.exec(r2Key);
+  if (!match) return null;
+  const partCount = Number(match[1]);
+  const prefix = match[2];
+  if (!Number.isInteger(partCount) || partCount < 1 || !prefix) return null;
+  return { prefix, partCount };
+}
+
+export function getChunkPartKey(prefix: string, partIndex: number): string {
+  return `${prefix}/part-${String(partIndex).padStart(6, "0")}`;
+}
+
+export async function putR2Object(
+  key: string,
+  body: Uint8Array,
+): Promise<void> {
+  const { client, bucketName } = getR2Client();
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucketName,
+      Key: key,
+      Body: body,
+      // Always store raw binary bytes without transformation or MIME sniffing
+      ContentType: "application/octet-stream",
+    }),
+  );
+}
+
+export async function getR2ObjectStream(
+  key: string,
+): Promise<ReadableStream<Uint8Array>> {
+  const { client, bucketName } = getR2Client();
+  const res = await client.send(
+    new GetObjectCommand({
+      Bucket: bucketName,
+      Key: key,
+    }),
+  );
+  if (!res.Body) {
+    throw new Error("Tệp trên R2 không có nội dung.");
+  }
+  return res.Body.transformToWebStream() as ReadableStream<Uint8Array>;
+}
+
 export async function createPresignedUploadUrl(
   key: string,
   expiresInSeconds = 900,
@@ -91,7 +140,6 @@ export async function createPresignedUploadUrl(
   const cmd = new PutObjectCommand({
     Bucket: bucketName,
     Key: key,
-    // Always store raw binary bytes without transformation or MIME sniffing
     ContentType: "application/octet-stream",
   });
   return getSignedUrl(client, cmd, { expiresIn: expiresInSeconds });
@@ -121,4 +169,33 @@ export async function deleteR2Object(key: string): Promise<void> {
       Key: key,
     }),
   );
+}
+
+export async function deleteR2ObjectsForRecord(r2Key: string): Promise<void> {
+  if (!isR2Configured()) return;
+  const chunked = parseChunkedR2Key(r2Key);
+  if (!chunked) {
+    await deleteR2Object(r2Key);
+    return;
+  }
+
+  const { client, bucketName } = getR2Client();
+  const keys: string[] = [];
+  for (let i = 0; i < chunked.partCount; i++) {
+    keys.push(getChunkPartKey(chunked.prefix, i));
+  }
+
+  const BATCH_SIZE = 1000;
+  for (let i = 0; i < keys.length; i += BATCH_SIZE) {
+    const batch = keys.slice(i, i + BATCH_SIZE);
+    await client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucketName,
+        Delete: {
+          Objects: batch.map((Key) => ({ Key })),
+          Quiet: true,
+        },
+      }),
+    );
+  }
 }

@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import { NextResponse, connection } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth";
 import {
-  createPresignedUploadUrl,
   isR2Configured,
+  LIBRARY_CHUNK_BYTES,
   LIBRARY_RETENTION_MS,
   MAX_LIBRARY_FILE_BYTES,
   sanitizeR2Filename,
@@ -30,6 +30,13 @@ function toPublicFile(rec: {
     createdAt: rec.createdAt,
     expiresAt: rec.expiresAt,
   };
+}
+
+function isOwnedR2Key(userId: string, r2Key: string): boolean {
+  const prefix = `users/${userId}/`;
+  if (r2Key.startsWith(prefix)) return true;
+  const chunkedMatch = /^chunked:\d+:(.+)$/.exec(r2Key);
+  return Boolean(chunkedMatch && chunkedMatch[1].startsWith(prefix));
 }
 
 export async function GET() {
@@ -102,31 +109,28 @@ export async function POST(req: Request) {
 
   const id = crypto.randomUUID();
   const safeName = sanitizeR2Filename(name);
-  const r2Key = `users/${user.id}/${id}/${safeName}`;
+  const totalParts = Math.max(1, Math.ceil(size / LIBRARY_CHUNK_BYTES));
+  const prefix = `users/${user.id}/${id}`;
+  const r2Key =
+    totalParts === 1
+      ? `${prefix}/${safeName}`
+      : `chunked:${totalParts}:${prefix}`;
   const createdAt = Date.now();
   const expiresAt = createdAt + LIBRARY_RETENTION_MS;
 
-  try {
-    const uploadUrl = await createPresignedUploadUrl(r2Key);
-    return NextResponse.json({
-      uploadUrl,
-      file: {
-        id,
-        r2Key,
-        name,
-        mimeType,
-        size,
-        createdAt,
-        expiresAt,
-      },
-    });
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    return NextResponse.json(
-      { error: "Không thể tạo phiên tải lên Cloudflare R2.", details: detail },
-      { status: 500 },
-    );
-  }
+  return NextResponse.json({
+    chunkSize: LIBRARY_CHUNK_BYTES,
+    totalParts,
+    file: {
+      id,
+      r2Key,
+      name,
+      mimeType,
+      size,
+      createdAt,
+      expiresAt,
+    },
+  });
 }
 
 export async function PUT(req: Request) {
@@ -170,7 +174,7 @@ export async function PUT(req: Request) {
       ? body.expiresAt
       : createdAt + LIBRARY_RETENTION_MS;
 
-  if (!id || !name || !r2Key.startsWith(`users/${user.id}/`)) {
+  if (!id || !name || !isOwnedR2Key(user.id, r2Key)) {
     return NextResponse.json(
       { error: "Thông tin tệp không hợp lệ." },
       { status: 400 },
