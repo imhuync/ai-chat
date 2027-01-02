@@ -100,3 +100,12 @@ export interface TestConnectionResult {
   error?: string;
   endpoint: string;
 }
+
+export interface StoredLibraryFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  createdAt: number;
+  expiresAt: number;
+}

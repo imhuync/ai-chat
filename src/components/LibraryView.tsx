@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -9,13 +9,17 @@ import {
   Download,
   Eye,
   FileText,
+  HardDrive,
   Image as ImageIcon,
   LayoutGrid,
   Loader2,
   Plus,
   Search,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
+import type { AuthUser, StoredLibraryFile } from "@/types/chat";
 import {
   formatBytes,
   formatLibraryDate,
@@ -25,9 +29,52 @@ import {
 } from "@/lib/library";
 import { AttachmentIcon } from "./AttachmentIcon";
 
-type LibraryFilter = "all" | "documents" | "media";
+type LibraryFilter = "all" | "storage" | "documents" | "media";
 
 const DOC_COLLAPSE_LIMIT = 5;
+const MAX_STORAGE_FILE_BYTES = 500 * 1024 * 1024;
+
+function getRemainingDaysLabel(expiresAt: number): string {
+  const diffMs = expiresAt - Date.now();
+  if (diffMs <= 0) return "Sắp hết hạn";
+  const days = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
+  return `Còn ${days} ngày`;
+}
+
+function getFileExtension(name: string): string {
+  const parts = name.split(".");
+  if (parts.length < 2) return "FILE";
+  const ext = parts.pop()?.trim().toUpperCase() || "";
+  return ext.slice(0, 8) || "FILE";
+}
+
+function uploadRawFileWithProgress(
+  uploadUrl: string,
+  file: File,
+  onProgress: (percent: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl, true);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+      } else {
+        reject(new Error(`Upload failed with HTTP ${xhr.status}`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Network error during upload"));
+    xhr.onabort = () => reject(new Error("Upload cancelled"));
+    // Send exact File bytes with zero encoding/compression
+    xhr.send(file);
+  });
+}
 
 function getMimeForExtension(ext: string): string {
   switch (ext.toLowerCase()) {
@@ -48,11 +95,15 @@ function getMimeForExtension(ext: string): string {
 export function LibraryView({
   documents,
   media,
+  user,
+  onOpenAuth,
   onOpenConversation,
   onNewChat,
 }: {
   documents: LibraryDocumentItem[];
   media: LibraryMediaItem[];
+  user?: AuthUser | null;
+  onOpenAuth?: (mode: "login" | "register") => void;
   onOpenConversation: (conversationId: string) => void;
   onNewChat: () => void;
 }) {
@@ -68,6 +119,218 @@ export function LibraryView({
   const [lightboxMedia, setLightboxMedia] = useState<LibraryMediaItem | null>(
     null,
   );
+
+  // R2 raw file storage state
+  const [storedFiles, setStoredFiles] = useState<StoredLibraryFile[]>([]);
+  const [r2Configured, setR2Configured] = useState(true);
+  const [storageLoading, setStorageLoading] = useState(false);
+  const [deletingStorageId, setDeletingStorageId] = useState<string | null>(null);
+  const [uploadingQueue, setUploadingQueue] = useState<
+    Array<{ id: string; name: string; size: number; progress: number }>
+  >([]);
+  const [isDraggingStorage, setIsDraggingStorage] = useState(false);
+  const storageInputRef = useRef<HTMLInputElement>(null);
+
+  const fetchStoredFiles = useCallback(async () => {
+    if (!user) {
+      setStoredFiles([]);
+      return;
+    }
+    setStorageLoading(true);
+    try {
+      const res = await fetch("/api/library/files", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        files?: StoredLibraryFile[];
+        r2Configured?: boolean;
+      };
+      setStoredFiles(Array.isArray(data.files) ? data.files : []);
+      if (typeof data.r2Configured === "boolean") {
+        setR2Configured(data.r2Configured);
+      }
+    } catch {
+      // Keep current list on transient error
+    } finally {
+      setStorageLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void fetchStoredFiles();
+  }, [fetchStoredFiles]);
+
+  const handleUploadStorageFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      if (!user) {
+        onOpenAuth?.("login");
+        return;
+      }
+      const files = Array.from(fileList);
+      if (files.length === 0) return;
+      setDownloadError(null);
+
+      for (const file of files) {
+        if (file.size > MAX_STORAGE_FILE_BYTES) {
+          setDownloadError(
+            `Tệp "${file.name}" vượt quá giới hạn tối đa 500 MB.`,
+          );
+          continue;
+        }
+        const tempId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        setUploadingQueue((prev) => [
+          ...prev,
+          { id: tempId, name: file.name, size: file.size, progress: 0 },
+        ]);
+
+        try {
+          const initRes = await fetch("/api/library/files", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: file.name,
+              size: file.size,
+              mimeType: "application/octet-stream",
+            }),
+          });
+          const initData = (await initRes.json().catch(() => ({}))) as {
+            uploadUrl?: string;
+            file?: StoredLibraryFile & { r2Key?: string };
+            error?: string;
+          };
+          if (!initRes.ok || !initData.uploadUrl || !initData.file) {
+            throw new Error(
+              initData.error || `Không thể khởi tạo tải lên "${file.name}".`,
+            );
+          }
+
+          await uploadRawFileWithProgress(
+            initData.uploadUrl,
+            file,
+            (progress) => {
+              setUploadingQueue((prev) =>
+                prev.map((item) =>
+                  item.id === tempId ? { ...item, progress } : item,
+                ),
+              );
+            },
+          );
+
+          const saveRes = await fetch("/api/library/files", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(initData.file),
+          });
+          const saveData = (await saveRes.json().catch(() => ({}))) as {
+            file?: StoredLibraryFile;
+            error?: string;
+          };
+          if (!saveRes.ok || !saveData.file) {
+            throw new Error(
+              saveData.error || `Không thể lưu thông tin tệp "${file.name}".`,
+            );
+          }
+          setStoredFiles((prev) => [saveData.file!, ...prev]);
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : `Lỗi khi tải lên "${file.name}".`;
+          setDownloadError(msg);
+        } finally {
+          setUploadingQueue((prev) => prev.filter((item) => item.id !== tempId));
+        }
+      }
+    },
+    [user, onOpenAuth],
+  );
+
+  const handleDownloadStoredFile = useCallback(
+    async (item: StoredLibraryFile) => {
+      setDownloadError(null);
+      setDownloadingId(item.id);
+      try {
+        const res = await fetch(
+          `/api/library/files/${encodeURIComponent(item.id)}`,
+          { cache: "no-store" },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          downloadUrl?: string;
+          name?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.downloadUrl) {
+          throw new Error(data.error || `Không thể tải xuống "${item.name}".`);
+        }
+
+        const a = document.createElement("a");
+        a.href = data.downloadUrl;
+        a.download = data.name || item.name;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        setDownloadedId(item.id);
+        window.setTimeout(() => {
+          setDownloadedId((cur) => (cur === item.id ? null : cur));
+        }, 2000);
+      } catch (err) {
+        setDownloadError(
+          err instanceof Error
+            ? err.message
+            : `Không thể tải xuống "${item.name}".`,
+        );
+      } finally {
+        setDownloadingId(null);
+      }
+    },
+    [],
+  );
+
+  const handleDeleteStoredFile = useCallback(
+    async (item: StoredLibraryFile) => {
+      setDownloadError(null);
+      setDeletingStorageId(item.id);
+      try {
+        const res = await fetch(
+          `/api/library/files/${encodeURIComponent(item.id)}`,
+          { method: "DELETE" },
+        );
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new Error(data.error || `Không thể xóa "${item.name}".`);
+        }
+        setStoredFiles((prev) => prev.filter((f) => f.id !== item.id));
+      } catch (err) {
+        setDownloadError(
+          err instanceof Error ? err.message : `Không thể xóa "${item.name}".`,
+        );
+      } finally {
+        setDeletingStorageId(null);
+      }
+    },
+    [],
+  );
+
+  const handleStorageDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!isDraggingStorage) setIsDraggingStorage(true);
+  };
+
+  const handleStorageDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setIsDraggingStorage(false);
+  };
+
+  const handleStorageDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingStorage(false);
+    if (e.dataTransfer?.files?.length) {
+      void handleUploadStorageFiles(e.dataTransfer.files);
+    }
+  };
 
   useEffect(() => {
     if (!previewDoc && !lightboxMedia) return;
@@ -112,16 +375,28 @@ export function LibraryView({
     [filteredMedia],
   );
 
-  const totalCount = documents.length + media.length;
+  const filteredStoredFiles = useMemo(() => {
+    if (!normalizedQuery) return storedFiles;
+    return storedFiles.filter((f) =>
+      f.name.toLowerCase().includes(normalizedQuery),
+    );
+  }, [storedFiles, normalizedQuery]);
+
+  const totalCount = storedFiles.length + documents.length + media.length;
   const visibleDocs =
     filter === "all" && !docsExpanded && !normalizedQuery
       ? filteredDocs.slice(0, DOC_COLLAPSE_LIMIT)
       : filteredDocs;
+  const showStorageSection =
+    filter === "storage" ||
+    (filter === "all" &&
+      (filteredStoredFiles.length > 0 || uploadingQueue.length > 0));
   const showDocsSection =
     (filter === "all" || filter === "documents") && filteredDocs.length > 0;
   const showMediaSection =
     (filter === "all" || filter === "media") && filteredMedia.length > 0;
-  const hasVisibleResults = showDocsSection || showMediaSection;
+  const hasVisibleResults =
+    filter === "storage" ? true : showStorageSection || showDocsSection || showMediaSection;
 
   const handleDownloadDoc = useCallback(async (item: LibraryDocumentItem) => {
     if (!item.dataUrl && item.content === undefined) return;
@@ -199,17 +474,44 @@ export function LibraryView({
   }, []);
 
   const tabs: Array<{ id: LibraryFilter; label: string; count: number }> = [
-    { id: "all", label: "Tất cả", count: filteredDocs.length + filteredMedia.length },
+    {
+      id: "all",
+      label: "Tất cả",
+      count:
+        filteredStoredFiles.length +
+        filteredDocs.length +
+        filteredMedia.length,
+    },
+    { id: "storage", label: "Lưu trữ", count: filteredStoredFiles.length },
     { id: "documents", label: "Tài liệu", count: filteredDocs.length },
     { id: "media", label: "Nội dung nghe nhìn", count: filteredMedia.length },
   ];
 
   return (
-    <div className="chat-scroll flex flex-1 flex-col overflow-y-auto">
+    <div
+      className="chat-scroll flex flex-1 flex-col overflow-y-auto"
+      onDragOver={handleStorageDragOver}
+      onDragLeave={handleStorageDragLeave}
+      onDrop={handleStorageDrop}
+    >
       <div className="mx-auto w-full max-w-4xl px-4 pb-7 pt-14 sm:px-6 sm:pb-9 sm:pt-12">
+        {/* Hidden raw file input (accepts any file type, zero re-encoding) */}
+        <input
+          ref={storageInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files) {
+              void handleUploadStorageFiles(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+
         {/* Header */}
         <div className="mb-6 flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <h1 className="text-2xl font-semibold tracking-tight text-[var(--ink-primary)]">
                 Thư viện
@@ -220,10 +522,32 @@ export function LibraryView({
                 </span>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!user) {
+                  onOpenAuth?.("login");
+                  return;
+                }
+                storageInputRef.current?.click();
+              }}
+              disabled={Boolean(user && !r2Configured)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Tải tệp lên</span>
+            </button>
           </div>
 
+          {isDraggingStorage && (
+            <div className="rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft)] px-4 py-4 text-center text-xs font-medium text-[var(--ink-primary)]">
+              Thả tệp vào đây để lưu nguyên bản lên Cloudflare R2 (giữ nguyên từng byte, tự xóa sau 30 ngày)
+            </div>
+          )}
+
           {/* Search & filter pills */}
-          {totalCount > 0 && (
+          {(totalCount > 0 || user) && (
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-1.5">
                 {tabs.map((tab) => {
@@ -335,6 +659,178 @@ export function LibraryView({
           </div>
         ) : (
           <div className="space-y-9">
+            {/* Raw R2 Storage section */}
+            {showStorageSection && (
+              <section aria-labelledby="library-storage-heading">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-[var(--ink-secondary)]" />
+                    <h2
+                      id="library-storage-heading"
+                      className="text-sm font-semibold text-[var(--ink-primary)]"
+                    >
+                      Lưu trữ (R2 · 30 ngày)
+                    </h2>
+                    <span className="text-xs text-[var(--ink-muted)]">
+                      {filteredStoredFiles.length}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--ink-muted)]">
+                    Lưu nguyên bản 100% (không nén/re-encode) · Tự xóa sau 30 ngày
+                  </span>
+                </div>
+
+                {!user ? (
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-elevated)]/60 px-6 py-10 text-center">
+                    <p className="text-xs text-[var(--ink-secondary)]">
+                      Đăng nhập để lưu trữ tệp riêng theo tài khoản trên Cloudflare R2 (tối đa 500 MB/tệp).
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth?.("login")}
+                      className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                    >
+                      <span>Đăng nhập</span>
+                    </button>
+                  </div>
+                ) : !r2Configured ? (
+                  <div className="rounded-2xl border border-amber-300/70 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                    Cloudflare R2 chưa cấu hình khóa truy cập (`R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`). Vui lòng hoàn tất cấu hình trên Vercel.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {/* Active uploads */}
+                    {uploadingQueue.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]" />
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--ink-primary)]">
+                                {item.name}
+                              </div>
+                              <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                                Đang tải nguyên bản · {formatBytes(item.size)} ·{" "}
+                                {item.progress}%
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)] transition-all duration-150"
+                            style={{ width: `${item.progress}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+
+                    {storageLoading && storedFiles.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/60 py-8 text-xs text-[var(--ink-muted)]">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Đang tải danh sách tệp…</span>
+                      </div>
+                    ) : filteredStoredFiles.length === 0 &&
+                      uploadingQueue.length === 0 ? (
+                      <div
+                        onClick={() => storageInputRef.current?.click()}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            storageInputRef.current?.click();
+                          }
+                        }}
+                        className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-elevated)]/50 px-6 py-10 text-center transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]/40"
+                      >
+                        <Upload className="mb-2.5 h-5 w-5 text-[var(--ink-muted)]" />
+                        <p className="text-xs font-medium text-[var(--ink-primary)]">
+                          {normalizedQuery
+                            ? "Không tìm thấy tệp lưu trữ phù hợp"
+                            : "Chưa có tệp nào — bấm hoặc kéo thả để tải lên"}
+                        </p>
+                        <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+                          Mọi định dạng (kể cả .zip đổi đuôi .png) đều giữ nguyên từng byte · Tối đa 500 MB/tệp · Lưu 30 ngày
+                        </p>
+                      </div>
+                    ) : (
+                      filteredStoredFiles.map((item) => {
+                        const isDownloading = downloadingId === item.id;
+                        const isDownloaded = downloadedId === item.id;
+                        const isDeleting = deletingStorageId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3.5 transition-colors hover:border-[var(--border-strong)]"
+                          >
+                            <div className="flex min-w-0 items-center gap-3.5">
+                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-subtle)] text-[var(--ink-primary)]">
+                                <AttachmentIcon
+                                  name={item.name}
+                                  className="h-4.5 w-4.5"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-medium text-[var(--ink-primary)]">
+                                  {item.name}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
+                                  <span>{formatLibraryDate(item.createdAt)}</span>
+                                  <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.2 font-mono text-[10px] font-medium text-[var(--ink-secondary)]">
+                                    {getFileExtension(item.name)}
+                                  </span>
+                                  <span>{formatBytes(item.size)}</span>
+                                  <span>·</span>
+                                  <span>{getRemainingDaysLabel(item.expiresAt)}</span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadStoredFile(item)}
+                                disabled={isDownloading}
+                                aria-label={`Tải xuống nguyên bản ${item.name}`}
+                                title="Tải xuống nguyên bản"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-wait disabled:opacity-60"
+                              >
+                                {isDownloading ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : isDownloaded ? (
+                                  <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Download className="h-4 w-4" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteStoredFile(item)}
+                                disabled={isDeleting}
+                                aria-label={`Xóa ${item.name}`}
+                                title="Xóa tệp"
+                                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--ink-muted)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-wait disabled:opacity-60 dark:hover:text-rose-400"
+                              >
+                                {isDeleting ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-4 w-4" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Documents section */}
             {showDocsSection && (
               <section aria-labelledby="library-docs-heading">

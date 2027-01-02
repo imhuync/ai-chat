@@ -2491,6 +2491,8 @@ export function ChatWorkspace({
           <LibraryView
             documents={libraryData.documents}
             media={libraryData.media}
+            user={user}
+            onOpenAuth={(mode) => setAuthModalMode(mode)}
             onOpenConversation={handleSelectConversation}
             onNewChat={handleNewChat}
           />

@@ -3,7 +3,13 @@ import path from "node:path";
 import { Pool } from "pg";
 import { attachDatabasePool } from "@vercel/functions";
 import type { DatabaseSync } from "node:sqlite";
-import type { ApiConfig, AuthUser, ChatMessage, Conversation } from "@/types/chat";
+import type {
+  ApiConfig,
+  AuthUser,
+  ChatMessage,
+  Conversation,
+  StoredLibraryFile,
+} from "@/types/chat";
 
 export interface UserRow {
   id: string;
@@ -124,6 +130,20 @@ async function ensurePgSchema(pool: Pool): Promise<void> {
           api_config_json TEXT NOT NULL,
           updated_at BIGINT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS library_files (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          r2_key TEXT NOT NULL,
+          name TEXT NOT NULL,
+          mime_type TEXT NOT NULL,
+          size BIGINT NOT NULL,
+          created_at BIGINT NOT NULL,
+          expires_at BIGINT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_library_files_user_created
+          ON library_files(user_id, created_at DESC);
       `);
     })().catch((err) => {
       globalForDb.__aiChatPgSchemaReady = null;
@@ -208,6 +228,20 @@ function initSqliteSchema(db: DatabaseSync): void {
       api_config_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS library_files (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      r2_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_library_files_user_created
+      ON library_files(user_id, created_at DESC);
   `);
 }
 
@@ -852,4 +886,168 @@ export async function saveUserApiConfig(
        api_config_json = excluded.api_config_json,
        updated_at = excluded.updated_at`,
   ).run(userId, json, now);
+}
+
+export interface LibraryFileRecord extends StoredLibraryFile {
+  r2Key: string;
+}
+
+function mapLibraryFileRow(row: Record<string, unknown>): LibraryFileRecord {
+  return {
+    id: String(row.id),
+    r2Key: String(row.r2_key),
+    name: String(row.name),
+    mimeType: String(row.mime_type || "application/octet-stream"),
+    size: Number(row.size),
+    createdAt: Number(row.created_at),
+    expiresAt: Number(row.expires_at),
+  };
+}
+
+export async function listUserLibraryFiles(
+  userId: string,
+): Promise<LibraryFileRecord[]> {
+  const now = Date.now();
+  if (isPostgresConfigured()) {
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT id, r2_key, name, mime_type, size, created_at, expires_at
+         FROM library_files
+         WHERE user_id = $1 AND expires_at > $2
+         ORDER BY created_at DESC`,
+        [userId, now],
+      ),
+    );
+    return rows.map((r) => mapLibraryFileRow(r as Record<string, unknown>));
+  }
+
+  const db = await getSqliteDb();
+  const rows = db
+    .prepare(
+      `SELECT id, r2_key, name, mime_type, size, created_at, expires_at
+       FROM library_files
+       WHERE user_id = ? AND expires_at > ?
+       ORDER BY created_at DESC`,
+    )
+    .all(userId, now);
+  return rows.map((r) => mapLibraryFileRow(r as Record<string, unknown>));
+}
+
+export async function getUserLibraryFile(
+  userId: string,
+  fileId: string,
+): Promise<LibraryFileRecord | null> {
+  const now = Date.now();
+  if (isPostgresConfigured()) {
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        `SELECT id, r2_key, name, mime_type, size, created_at, expires_at
+         FROM library_files
+         WHERE id = $1 AND user_id = $2 AND expires_at > $3
+         LIMIT 1`,
+        [fileId, userId, now],
+      ),
+    );
+    if (rows.length === 0) return null;
+    return mapLibraryFileRow(rows[0] as Record<string, unknown>);
+  }
+
+  const db = await getSqliteDb();
+  const row = db
+    .prepare(
+      `SELECT id, r2_key, name, mime_type, size, created_at, expires_at
+       FROM library_files
+       WHERE id = ? AND user_id = ? AND expires_at > ?
+       LIMIT 1`,
+    )
+    .get(fileId, userId, now);
+  if (!row) return null;
+  return mapLibraryFileRow(row as Record<string, unknown>);
+}
+
+export async function createUserLibraryFile(
+  userId: string,
+  file: LibraryFileRecord,
+): Promise<void> {
+  if (isPostgresConfigured()) {
+    const pool = await getReadyPgPool();
+    await pool.query(
+      `INSERT INTO library_files (id, user_id, r2_key, name, mime_type, size, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT(id) DO UPDATE SET
+         r2_key = EXCLUDED.r2_key,
+         name = EXCLUDED.name,
+         mime_type = EXCLUDED.mime_type,
+         size = EXCLUDED.size,
+         created_at = EXCLUDED.created_at,
+         expires_at = EXCLUDED.expires_at`,
+      [
+        file.id,
+        userId,
+        file.r2Key,
+        file.name,
+        file.mimeType,
+        file.size,
+        file.createdAt,
+        file.expiresAt,
+      ],
+    );
+    return;
+  }
+
+  const db = await getSqliteDb();
+  db.prepare(
+    `INSERT INTO library_files (id, user_id, r2_key, name, mime_type, size, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       r2_key = excluded.r2_key,
+       name = excluded.name,
+       mime_type = excluded.mime_type,
+       size = excluded.size,
+       created_at = excluded.created_at,
+       expires_at = excluded.expires_at`,
+  ).run(
+    file.id,
+    userId,
+    file.r2Key,
+    file.name,
+    file.mimeType,
+    file.size,
+    file.createdAt,
+    file.expiresAt,
+  );
+}
+
+export async function deleteUserLibraryFile(
+  userId: string,
+  fileId: string,
+): Promise<LibraryFileRecord | null> {
+  if (isPostgresConfigured()) {
+    const { rows } = await runPgQuery((pool) =>
+      pool.query(
+        `DELETE FROM library_files
+         WHERE id = $1 AND user_id = $2
+         RETURNING id, r2_key, name, mime_type, size, created_at, expires_at`,
+        [fileId, userId],
+      ),
+    );
+    if (rows.length === 0) return null;
+    return mapLibraryFileRow(rows[0] as Record<string, unknown>);
+  }
+
+  const db = await getSqliteDb();
+  const row = db
+    .prepare(
+      `SELECT id, r2_key, name, mime_type, size, created_at, expires_at
+       FROM library_files
+       WHERE id = ? AND user_id = ?
+       LIMIT 1`,
+    )
+    .get(fileId, userId);
+  if (!row) return null;
+  db.prepare("DELETE FROM library_files WHERE id = ? AND user_id = ?").run(
+    fileId,
+    userId,
+  );
+  return mapLibraryFileRow(row as Record<string, unknown>);
 }
