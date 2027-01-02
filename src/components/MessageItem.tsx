@@ -735,7 +735,13 @@ export const MessageItem = memo(function MessageItem({
                       : "text-[var(--ink-muted)]"
                   }`}
                 />
-                <span>
+                <span
+                  className={
+                    isStreaming && !message.content
+                      ? "thinking-shimmer"
+                      : undefined
+                  }
+                >
                   {isStreaming && !message.content
                     ? "Đang suy nghĩ…"
                     : "Quá trình suy nghĩ"}

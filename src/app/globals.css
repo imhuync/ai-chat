@@ -365,3 +365,45 @@ textarea {
   overflow-y: hidden;
   padding: 0.25rem 0;
 }
+
+@keyframes thinking-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+.thinking-shimmer {
+  background-image: linear-gradient(
+    105deg,
+    #4b5563 25%,
+    #d1d5db 50%,
+    #4b5563 75%
+  );
+  background-size: 260% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinking-shimmer 1.8s linear infinite;
+}
+
+.dark .thinking-shimmer {
+  background-image: linear-gradient(
+    105deg,
+    #71717a 25%,
+    #ffffff 50%,
+    #71717a 75%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-shimmer {
+    animation: none;
+    background-image: none;
+    color: var(--ink-secondary);
+    -webkit-text-fill-color: currentColor;
+  }
+}
