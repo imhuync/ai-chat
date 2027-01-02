@@ -34,6 +34,34 @@ import { AttachmentIcon } from "./AttachmentIcon";
 import { FileCard } from "./FileCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
+const THINKING_PHRASES = [
+  "Đang suy nghĩ…",
+  "Đang phân tích…",
+  "Đang tổng hợp ý…",
+  "Đang cân nhắc…",
+  "Đang xâu chuỗi…",
+  "Đang đào sâu vấn đề…",
+  "Đang đối chiếu ngữ cảnh…",
+  "Đang sắp xếp lập luận…",
+  "Đang tìm hướng tối ưu…",
+  "Đang phác thảo câu trả lời…",
+  "Đang rà soát chi tiết…",
+  "Đang kiểm tra lại…",
+];
+
+function ThinkingLabel() {
+  const [idx, setIdx] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setIdx((prev) => (prev + 1) % THINKING_PHRASES.length);
+    }, 2800);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return <span className="thinking-shimmer">{THINKING_PHRASES[idx]}</span>;
+}
+
 function MessageTimestamp({
   timestamp,
   align = "left",
@@ -735,17 +763,11 @@ export const MessageItem = memo(function MessageItem({
                       : "text-[var(--ink-muted)]"
                   }`}
                 />
-                <span
-                  className={
-                    isStreaming && !message.content
-                      ? "thinking-shimmer"
-                      : undefined
-                  }
-                >
-                  {isStreaming && !message.content
-                    ? "Đang suy nghĩ…"
-                    : "Quá trình suy nghĩ"}
-                </span>
+                {isStreaming && !message.content ? (
+                  <ThinkingLabel />
+                ) : (
+                  <span>Quá trình suy nghĩ</span>
+                )}
               </span>
               <ChevronDown
                 className={`h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150 ${
