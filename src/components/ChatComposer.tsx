@@ -141,10 +141,12 @@ const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 
 const ACCEPTED_TYPES =
-  "image/*,.pdf,.docx,.xlsx,.xls,.ods,.pptx,.mp3,.wav,audio/mpeg,audio/wav,.txt,.md,.json,.csv,.js,.ts,.tsx,.jsx,.py,.html,.css,.xml,.yaml,.yml,.sql,.log,.sh,.env,.go,.rs,.java,.c,.cpp,.h";
+  "image/*,.pdf,.docx,.xlsx,.xls,.ods,.pptx,.zip,.odt,.epub,.rtf,.ipynb,.mp3,.wav,audio/mpeg,audio/wav,application/zip,application/x-zip-compressed,application/epub+zip,application/rtf,text/rtf,.txt,.md,.mdx,.rst,.tex,.json,.jsonl,.ndjson,.csv,.tsv,.js,.mjs,.cjs,.ts,.mts,.cts,.tsx,.jsx,.py,.html,.htm,.css,.scss,.sass,.less,.xml,.svg,.yaml,.yml,.toml,.ini,.cfg,.conf,.properties,.sql,.log,.sh,.zsh,.bash,.fish,.bat,.cmd,.ps1,.env,.go,.rs,.java,.kt,.kts,.scala,.swift,.dart,.rb,.php,.cs,.cshtml,.razor,.vb,.c,.cc,.cpp,.cxx,.h,.hpp,.hh,.lua,.pl,.r,.vue,.svelte,.astro,.graphql,.gql,.prisma,.proto,.tf,.hcl,.srt,.vtt,.diff,.patch,.csproj,.sln,.gradle,.cmake";
 
 function isDocumentFile(file: File): boolean {
-  if (/\.(pdf|docx|xlsx|xls|ods|pptx)$/i.test(file.name)) return true;
+  if (/\.(pdf|docx|xlsx|xls|ods|pptx|zip|odt|epub|rtf|ipynb)$/i.test(file.name)) {
+    return true;
+  }
   return [
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -152,6 +154,14 @@ function isDocumentFile(file: File): boolean {
     "application/vnd.ms-excel",
     "application/vnd.oasis.opendocument.spreadsheet",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/zip",
+    "application/x-zip-compressed",
+    "multipart/x-zip",
+    "application/vnd.oasis.opendocument.text",
+    "application/epub+zip",
+    "application/rtf",
+    "text/rtf",
+    "application/x-ipynb+json",
   ].includes(file.type);
 }
 
@@ -166,6 +176,9 @@ function getAudioFormat(file: File): "mp3" | "wav" | null {
   return null;
 }
 
+const SPECIAL_TEXT_BASENAME_RE =
+  /^(Dockerfile|Makefile|Procfile|Jenkinsfile|Vagrantfile|\.gitignore|\.dockerignore|\.editorconfig|\.npmrc|\.prettierrc|\.eslintrc|\.env(\.[a-z0-9_-]+)?)$/i;
+
 function isTextFile(file: File): boolean {
   if (file.type.startsWith("text/")) return true;
   if (
@@ -174,11 +187,14 @@ function isTextFile(file: File): boolean {
       "application/xml",
       "application/javascript",
       "application/x-yaml",
+      "application/toml",
+      "image/svg+xml",
     ].includes(file.type)
   ) {
     return true;
   }
-  return /\.(txt|md|json|csv|js|ts|tsx|jsx|py|html|css|xml|yaml|yml|sql|log|sh|env|go|rs|java|c|cpp|h)$/i.test(
+  if (SPECIAL_TEXT_BASENAME_RE.test(file.name)) return true;
+  return /\.(txt|md|mdx|rst|tex|json|jsonl|ndjson|csv|tsv|js|mjs|cjs|ts|mts|cts|tsx|jsx|py|html|htm|css|scss|sass|less|xml|svg|yaml|yml|toml|ini|cfg|conf|properties|sql|log|sh|zsh|bash|fish|bat|cmd|ps1|env|go|rs|java|kt|kts|scala|swift|dart|rb|php|cs|cshtml|razor|vb|c|cc|cpp|cxx|h|hpp|hh|lua|pl|r|vue|svelte|astro|graphql|gql|prisma|proto|tf|hcl|srt|vtt|diff|patch|csproj|sln|gradle|cmake)$/i.test(
     file.name,
   );
 }
@@ -452,16 +468,44 @@ export function ChatComposer({
     const tempId = createId();
     setParsingFiles((prev) => [...prev, { id: tempId, name: file.name }]);
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const blobUrlPromise = uploadFileToBlob(file);
-      const [res, blobUrl] = await Promise.all([
-        fetch("/api/parse-file", {
-          method: "POST",
-          body: formData,
-        }),
-        blobUrlPromise,
-      ]);
+      let res: Response;
+      let blobUrl: string | null = null;
+
+      // For files > 4 MB, upload straight to Vercel Blob first so /api/parse-file bypasses the 4.5 MB body limit
+      if (file.size > 4 * 1024 * 1024) {
+        blobUrl = await uploadFileToBlob(file);
+        if (blobUrl) {
+          res = await fetch("/api/parse-file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              blobUrl,
+              name: file.name,
+              mimeType: file.type || "application/octet-stream",
+              size: file.size,
+            }),
+          });
+        } else {
+          const formData = new FormData();
+          formData.append("file", file);
+          res = await fetch("/api/parse-file", {
+            method: "POST",
+            body: formData,
+          });
+        }
+      } else {
+        const formData = new FormData();
+        formData.append("file", file);
+        const blobUrlPromise = uploadFileToBlob(file);
+        [res, blobUrl] = await Promise.all([
+          fetch("/api/parse-file", {
+            method: "POST",
+            body: formData,
+          }),
+          blobUrlPromise,
+        ]);
+      }
+
       const dataUrl =
         blobUrl ??
         (file.size <= 4 * 1024 * 1024
@@ -926,7 +970,7 @@ export function ChatComposer({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              aria-label="Đính kèm ảnh, PDF, Word, Excel, PowerPoint, mã nguồn hoặc âm thanh"
+              aria-label="Đính kèm ảnh, ZIP, PDF, Word, Excel, PowerPoint, EPUB, Notebook, mã nguồn hoặc âm thanh"
               title="Đính kèm tệp"
               className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
