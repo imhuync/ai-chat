@@ -38,15 +38,20 @@ const THINKING_PHRASES = [
   "Đang suy nghĩ…",
   "Đang phân tích…",
   "Đang tổng hợp ý…",
-  "Đang cân nhắc…",
   "Đang xâu chuỗi…",
   "Đang đào sâu vấn đề…",
-  "Đang đối chiếu ngữ cảnh…",
   "Đang sắp xếp lập luận…",
-  "Đang tìm hướng tối ưu…",
   "Đang phác thảo câu trả lời…",
-  "Đang rà soát chi tiết…",
-  "Đang kiểm tra lại…",
+  "Đang tìm ý tưởng…",
+  "Đang chắt lọc thông tin…",
+  "Đang kết nối dữ kiện…",
+  "Đang mở rộng góc nhìn…",
+  "Đang hệ thống hóa ý…",
+  "Đang chọn cách giải thích…",
+  "Đang tóm gọn trọng tâm…",
+  "Đang diễn đạt lại cho rõ…",
+  "Đang hình thành câu trả lời…",
+  "Đang hoàn thiện câu trả lời…",
 ];
 
 function ThinkingLabel() {
@@ -54,7 +59,12 @@ function ThinkingLabel() {
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      setIdx((prev) => (prev + 1) % THINKING_PHRASES.length);
+      setIdx((prev) => {
+        if (THINKING_PHRASES.length <= 1) return prev;
+        let next = Math.floor(Math.random() * (THINKING_PHRASES.length - 1));
+        if (next >= prev) next += 1;
+        return next;
+      });
     }, 2800);
     return () => window.clearInterval(id);
   }, []);
